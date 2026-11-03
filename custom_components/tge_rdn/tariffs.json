@@ -19,7 +19,8 @@
         { "name": "G12", "is_dynamic": false, "energy_prices_netto_mwh": { "high": 547.97, "low": 417.97 } },
         { "name": "G12w", "is_dynamic": false, "energy_prices_netto_mwh": { "high": 626.83, "low": 417.97 } },
         { "name": "G13", "is_dynamic": false, "energy_prices_netto_mwh": { "mid_peak": 471.79, "peak": 783.01, "off_peak": 426.02 } },
-        { "name": "Dynamic", "exchange_fee": 89.2, "trade_fee": 0, "is_dynamic": true }
+        { "name": "Dynamic", "exchange_fee": 89.2, "trade_fee": 0, "is_dynamic": true,
+          "price_shield": { "default_enabled": false, "threshold_netto_gr_kwh": 55, "includes_exchange_fee": false, "trade_fee_shield": 19.10 } }
       ]
     },
     {
@@ -57,7 +58,8 @@
       "name": "Pstryk",
       "negative_prices_allowed": true,
       "tariffs": [
-        { "name": "Dynamic", "exchange_fee": 80.0, "trade_fee": 0.0, "is_dynamic": true }
+        { "name": "Dynamic", "exchange_fee": 80.0, "trade_fee": 0.0, "is_dynamic": true,
+          "price_shield": { "default_enabled": true, "threshold_netto_gr_kwh": 50, "includes_exchange_fee": false, "trade_fee_shield": 0.0 } }
       ]
     }
   ],
