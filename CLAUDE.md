@@ -11,13 +11,13 @@ A Home Assistant custom component (HACS) at `custom_components/tge_rdn/`. It scr
 No build step, linter config, or CI. Tests are plain `unittest` classes run with pytest:
 
 ```bash
-python -m pytest tests/test_resolve_zone.py tests/test_tariff_logic.py tests/test_binary_sensor.py   # real unit tests
+python -m pytest tests/test_resolve_zone.py tests/test_tariff_logic.py tests/test_binary_sensor.py tests/test_price_shield.py   # real unit tests
 python -m pytest tests/test_tariff_logic.py::TestTariffLogic::test_single_tariff_g11                  # single test
 ```
 
-- Only the three files above are real offline unit tests. They stub `homeassistant.*` through `sys.modules` before importing `custom_components.tge_rdn`, so Home Assistant does not need to be installed. Run them from the repo root. New tests must use the same mocking preamble.
+- Only the four files above are real offline unit tests. They stub `homeassistant.*` through `sys.modules` before importing `custom_components.tge_rdn`, so Home Assistant does not need to be installed. Run them from the repo root. New tests must use the same mocking preamble.
 - The other `tests/test_*.py` files (`test_simple`, `test_tge_scraping`, `test_v1.8.2_final`, …) are old standalone scripts. Many hit the live TGE site. Don't treat them as a regression suite. `tests/tge_page_sample.html` is a saved TGE page for offline parsing checks.
-- Many tests hard-code expected rates and totals taken from `tariffs.json`. When you change a rate in the JSON, update the matching test assertions in the same commit (recent commits do this). As of this writing, 4 `test_tariff_logic.py` tests fail because their expected values no longer match the JSON.
+- Many tests hard-code expected rates and totals taken from `tariffs.json`. When you change a rate in the JSON, update the matching test assertions in the same commit (recent commits do this). The suite is currently green.
 
 ## Architecture
 
@@ -35,17 +35,19 @@ python -m pytest tests/test_tariff_logic.py::TestTariffLogic::test_single_tariff
 - TGE hours run 1–24: hour `h` covers `(h-1):00–h:00`. So the current price uses `now.hour + 1`. DST days have 23 or 25 rows.
 - Scraping uses blocking `requests` + BeautifulSoup and must run in the executor. The update interval varies by time of day. An extra 5-minute timer forces a refresh at each hour boundary.
 
-**Config.** The config flow (`config_flow.py`) has 2 steps: `user` (dealer, distributor, unit, VAT), then `tariffs` (dealer tariff, distributor tariff, auto-filled fees). The options flow mirrors it, and changing options reloads the entry. Sensors read `entry.options`. `load_tariffs()` is duplicated in `sensor.py`, `config_flow.py`, and `binary_sensor.py`.
+**Config.** The config flow (`config_flow.py`) has 3 steps: `user` (dealer, distributor, unit, VAT), then `tariffs` (dealer tariff, distributor tariff, auto-filled fees), then `shield` (only if the seller tariff has a `price_shield` block: enabled + threshold in gr/kWh netto). The options flow mirrors it, and changing options reloads the entry. Sensors read `entry.options`. `load_tariffs()` is duplicated in `sensor.py`, `config_flow.py`, and `binary_sensor.py`.
 
-**Entities.** Three coordinator-backed price sensors (`current_price`, `next_hour_price`, `daily_average`), five standalone fixed-fee sensors that read `fixed_fees` from JSON (or options), and a binary sensor `is_dynamic_tariff`. Entity names are Polish (`ENTITY_NAMES_PL` in `sensor.py`). Config UI strings live in `strings.json` + `translations/{en,pl}.json`, so keep all three in sync.
+**Entities.** Three coordinator-backed price sensors (`current_price`, `next_hour_price`, `daily_average`), five standalone fixed-fee sensors that read `fixed_fees` from JSON (or options), a binary sensor `is_dynamic_tariff`, and the shield entities: sensor `shield_threshold`, binary sensors `shield_active` and `hourly_energy_price`, switch `shield_transform` (platforms: sensor, binary_sensor, switch). Entity names are Polish (`ENTITY_NAMES_PL` in `sensor.py`). Config UI strings live in `strings.json` + `translations/{en,pl}.json`, so keep all three in sync.
+
+**Price shield (tarcza).** `shield.py` is a pure module (no Home Assistant imports) with `ShieldConfig`, `resolve_shield`, `shield_applies`, `energy_price_netto` and `ShieldTransformState` (the switch state shared between platforms via `hass.data[DOMAIN][entry_id]["shield_state"]`). The seller tariff gets an optional `price_shield` block in `tariffs.json` (`default_enabled`, `threshold_netto_gr_kwh`, `includes_exchange_fee`, `trade_fee_shield`). Hourly attributes expose the price breakdown. `price_tge` is never modified, the flat-threshold rule and "only the EMS toggles the switch" are fixed by the ADR. Read `CONTEXT.md` (domain glossary: tarcza vs transformacja cen przez tarczę vs taryfa dynamiczna) and `docs/adr/` before touching this.
 
 ## Conventions
 
-- **Releases:** bump the version in `manifest.json` and `hacs.json` together. Recent tariff-fix commits bump both. The version also appears in log strings in `__init__.py` / `sensor.py` and in the README "Recent Changes" section, and those are currently out of date (they say 2.1.6 while the manifest says 2.1.9).
+- **Releases:** bump the version in `manifest.json` and `hacs.json` together. Recent tariff-fix commits bump both. `const.VERSION` (used in log strings and the `version` attribute) and the README header and "Recent Changes" section must be bumped too.
 - Log messages use emoji prefixes (🚀 startup, ✅ success, ❌ error, ⏰ timing, 🔍/📡 fetch).
 - Constants live in `const.py` as `CONF_*`, `DEFAULT_*`, `UNIT_*`.
 
 ## Other agent docs in the repo (partly stale)
 
 - `.github/instructions/tge-rdn-development.instructions.md` and `.github/prompts/add-tariff.prompt.md` cover the domain model (tariff types G11/G12/G12w/G12n/G13/G13s/G14, bill components) and the add-tariff workflow. Caveat: they describe a 4-step wizard and a `vat_rate` on each seller tariff. The code actually has a 2-step flow, and VAT is a single global option.
-- `.gemini/skills/tge-rdn-dev/references/tariffs_schema.md` matches the current zone-based schema. The copy in `tge-rdn-dev/` (repo root) is outdated: it documents the old `logic: single|dual_standard|…` / `dist_low|med|high` schema.
+- `.gemini/skills/tge-rdn-dev/references/tariffs_schema.md` documents the current zone-based schema including `price_shield`. The copy in `tge-rdn-dev/` (repo root) is outdated: it documents the old `logic: single|dual_standard|…` / `dist_low|med|high` schema.

@@ -2,7 +2,7 @@
 
 This project is a custom component for Home Assistant that integrates with the Polish energy exchange (TGE RDN) to provide real-time electricity prices. It scrapes the TGE website to fetch the data, calculates prices based on your dealer and distributor tariff, and exposes them as sensors in Home Assistant.
 
-**Version:** 2.1.6
+**Version:** 2.2.0
 
 ## Features
 
@@ -19,6 +19,7 @@ This project is a custom component for Home Assistant that integrates with the P
     *   **Holiday Support:** Automatic detection of Polish national holidays for correct tariff zone resolution.
     *   **DST Support:** Correctly handles 23 h and 25 h days during clock changes.
     *   **Working Day Detection:** Exposes an `is_working_day` attribute for automation logic.
+*   **Tarcza (price shield):** For dynamic tariffs that offer it (Pstryk, Tauron) the integration exposes the shield threshold and a switch the EMS uses to tell it when the shield transforms prices. See [Tarcza (price shield)](#tarcza-price-shield).
 
 ## Installation
 
@@ -45,6 +46,9 @@ After installation, configure the integration via the UI:
     *   **Distributor Tariff:** The distribution tariff for your grid area (e.g. G11, G12, G13).
     *   For **dynamic** seller tariffs the exchange fee and trade fee are filled in automatically from the built-in tariff database.
     *   For **static** seller tariffs (G11, G12, G12w, G13) the seller's fixed energy prices are used; TGE spot prices are ignored.
+5.  **Step 3 — Shield (only for tariffs that offer it, e.g. Pstryk Dynamic, Tauron Dynamic):**
+    *   **Shield activated at the seller:** whether the shield is part of your contract (default: on for Pstryk, off for Tauron).
+    *   **Shield threshold (gr/kWh netto):** netto energy price excluding distribution (default: 50 for Pstryk, 55 for Tauron). Change it if your contract says otherwise.
 
 ### Supported Sellers
 
@@ -80,7 +84,36 @@ After installation, configure the integration via the UI:
 | `sensor.tge_rdn_capacity_fee` | Opłata mocowa | Capacity fee (PLN, gross) |
 | `sensor.tge_rdn_trade_fee` | Opłata handlowa | Trade fee (PLN, gross) |
 
+Shield entities (see below):
+
+| Entity | Polish name | Description |
+|---|---|---|
+| `sensor.tge_rdn_shield_threshold` | Próg tarczy | Shield threshold, netto PLN/MWh. Unavailable when the shield is disabled |
+| `binary_sensor.tge_rdn_shield_active` | Tarcza aktywna | On when the shield is part of your contract (enabled in options) |
+| `binary_sensor.tge_rdn_hourly_energy_price` | Godzinowa cena energii | On when the energy price follows the hourly TGE price (dynamic tariff, no shield transform) |
+| `switch.tge_rdn_shield_transform` | Transformacja cen przez tarczę | On while prices are transformed by the shield. Controlled by the EMS |
+
+The existing `binary_sensor.tge_rdn_is_dynamic_tariff` (Taryfa dynamiczna) still only reports the contract type.
+
 All price sensors expose `prices_today_gross` and `prices_tomorrow_gross` attributes containing hourly breakdowns, as well as `is_working_day`, `price_source`, `dst_support`, and `last_update`.
+
+## Tarcza (price shield)
+
+Some dynamic sellers offer a *tarcza*: it limits the average netto energy price over the month (weighted by your consumption, excluding distribution) to a threshold. When the monthly average exceeds the threshold, the seller bills the whole month at the threshold.
+
+**The integration is only a data provider.** It does not know your consumption and never computes the monthly average. Your EMS does that, using the hourly `price_tge` attribute, and tells the integration when the shield transforms prices by turning the `switch.tge_rdn_shield_transform` switch on or off. **The integration never changes the switch by itself** (no automatic month reset); it only restores the last state after a restart.
+
+While the switch is on (and the shield is enabled in options), for the current calendar month:
+
+*   the energy price is **flat and equal to the shield threshold in every hour**, including hours when the TGE price is lower. If the seller's exchange fee is not part of the shield base, it is added on top (`threshold + exchange fee`);
+*   hours of the next month (for example tomorrow's prices on the last day of a month) are never transformed;
+*   the monthly trade fee sensor includes the shield surcharge (for example Tauron's 19.10 PLN netto) whenever the shield is enabled, regardless of the switch.
+
+**`price_tge` is always the raw TGE price**, so your EMS can keep computing the average from it and detect when it drops back below the threshold.
+
+New hourly attributes in `prices_today_gross` / `prices_tomorrow_gross` (all netto values in PLN/MWh, not rounded): `exchange_fee`, `price_energy_netto`, `shield_applied`, `distribution_zone`, `distribution_netto`. `price_gross_pln_mwh = (price_energy_netto + distribution_netto) * (1 + vat_rate)`. Entity-level attributes: `vat_rate`, `shield_enabled`, `shield_threshold_netto_pln_mwh`, `shield_includes_exchange_fee`, `shield_transform_active`.
+
+The threshold defaults come from `tariffs.json` (Pstryk 50 gr/kWh netto, Tauron 55 gr/kWh netto) and can be overridden in the options. Existing Pstryk installations get the shield enabled (with the switch off) after upgrading.
 
 ## Technical Details
 
@@ -95,6 +128,11 @@ All price sensors expose `prices_today_gross` and `prices_tomorrow_gross` attrib
     *   Otherwise: Every 30 minutes.
 
 ## Recent Changes
+
+### v2.2.0
+*   **Tarcza (price shield):** New options step, shield threshold sensor, `shield_active` and `hourly_energy_price` binary sensors and a `shield_transform` switch for the EMS. Hourly attributes now include the price breakdown (`exchange_fee`, `price_energy_netto`, `shield_applied`, `distribution_zone`, `distribution_netto`); `price_tge` is always raw.
+*   **Trade fee:** includes the shield surcharge when the shield is enabled (Tauron).
+*   **Maintenance:** single `VERSION` constant used in logs and attributes.
 
 ### v2.1.6
 *   **Tariff Fix:** Corrected the afternoon low-price window for G12 tariffs so it also applies on weekends and Polish public holidays, including seasonal PGE hours.
