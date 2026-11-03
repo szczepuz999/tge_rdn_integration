@@ -5,6 +5,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from .const import *
+from .shield import resolve_shield, shield_form_defaults
 
 def load_tariffs():
     """Load tariffs from JSON file (blocking I/O — call via executor)."""
@@ -66,7 +67,10 @@ class TGERDNConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     break
             await self.async_set_unique_id("tge_rdn_integration")
             self._abort_if_unique_id_configured()
-            return self.async_create_entry(title="TGE RDN Energy Prices", data={}, options=self.data)
+            if not resolve_shield(self.data, self.tariffs_data).available:
+                self.data[CONF_SHIELD_ENABLED] = False
+                return self.async_create_entry(title="TGE RDN Energy Prices", data={}, options=self.data)
+            return await self.async_step_shield()
 
         dealer_name = self.data.get(CONF_DEALER)
         dist_name = self.data.get(CONF_DISTRIBUTOR)
@@ -88,6 +92,23 @@ class TGERDNConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({
                 vol.Required(CONF_DEALER_TARIFF): vol.In(dealer_tariffs),
                 vol.Required(CONF_DIST_TARIFF): vol.In(dist_tariffs),
+            })
+        )
+
+    async def async_step_shield(self, user_input=None):
+        """Step 3: Price shield (tarcza), only for tariffs that offer it."""
+        if user_input is not None:
+            self.data.update(user_input)
+            return self.async_create_entry(title="TGE RDN Energy Prices", data={}, options=self.data)
+
+        enabled, threshold = shield_form_defaults({}, self.data, self.tariffs_data)
+        return self.async_show_form(
+            step_id="shield",
+            data_schema=vol.Schema({
+                vol.Required(CONF_SHIELD_ENABLED, default=enabled): bool,
+                vol.Required(CONF_SHIELD_THRESHOLD, default=threshold): vol.All(
+                    vol.Coerce(float), vol.Range(min=0)
+                ),
             })
         )
 
@@ -146,7 +167,10 @@ class TGERDNOptionsFlow(config_entries.OptionsFlow):
                                 self._data[CONF_TRADE_FEE] = t.get("trade_fee", DEFAULT_TRADE_FEE)
                             break
                     break
-            return self.async_create_entry(title="", data=self._data)
+            if not resolve_shield(self._data, self._tariffs_data).available:
+                self._data[CONF_SHIELD_ENABLED] = False
+                return self.async_create_entry(title="", data=self._data)
+            return await self.async_step_shield()
 
         opts = self._data
         dealer_name = opts.get(CONF_DEALER)
@@ -169,5 +193,24 @@ class TGERDNOptionsFlow(config_entries.OptionsFlow):
             data_schema=vol.Schema({
                 vol.Required(CONF_DEALER_TARIFF, default=opts.get(CONF_DEALER_TARIFF, dealer_tariffs[0] if dealer_tariffs else "")): vol.In(dealer_tariffs),
                 vol.Required(CONF_DIST_TARIFF, default=opts.get(CONF_DIST_TARIFF, dist_tariffs[0] if dist_tariffs else "")): vol.In(dist_tariffs),
+            })
+        )
+
+    async def async_step_shield(self, user_input=None):
+        """Step 3: Price shield (tarcza), only for tariffs that offer it."""
+        if user_input is not None:
+            self._data.update(user_input)
+            return self.async_create_entry(title="", data=self._data)
+
+        enabled, threshold = shield_form_defaults(
+            self._config_entry.options, self._data, self._tariffs_data
+        )
+        return self.async_show_form(
+            step_id="shield",
+            data_schema=vol.Schema({
+                vol.Required(CONF_SHIELD_ENABLED, default=enabled): bool,
+                vol.Required(CONF_SHIELD_THRESHOLD, default=threshold): vol.All(
+                    vol.Coerce(float), vol.Range(min=0)
+                ),
             })
         )
