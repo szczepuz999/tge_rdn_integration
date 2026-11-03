@@ -6,6 +6,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
 from .const import VERSION
+from .shield import ShieldTransformState
 
 DOMAIN = "tge_rdn"
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
@@ -21,7 +22,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _LOGGER.info("✅ TGE Web Table Parsing + DST support")
 
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = entry.data
+    hass.data[DOMAIN][entry.entry_id] = {"shield_state": ShieldTransformState()}
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
