@@ -1,6 +1,7 @@
 """Constants for TGE RDN integration."""
 
 DOMAIN = "tge_rdn"
+VERSION = "2.2.0"
 DEFAULT_NAME = "TGE RDN"
 
 # Price units
@@ -29,8 +30,18 @@ CONF_SUBSCRIPTION_FEE = "subscription_fee"
 CONF_CAPACITY_FEE = "capacity_fee"
 CONF_TRADE_FEE = "trade_fee"
 
+# Price shield (tarcza)
+CONF_SHIELD_ENABLED = "shield_enabled"
+CONF_SHIELD_THRESHOLD = "shield_threshold_gr_kwh"
+
 # Binary sensor
 SENSOR_IS_DYNAMIC = "is_dynamic_tariff"
+SENSOR_SHIELD_ACTIVE = "shield_active"
+SENSOR_HOURLY_ENERGY_PRICE = "hourly_energy_price"
+
+# Sensor / switch keys for the price shield
+SENSOR_SHIELD_THRESHOLD = "shield_threshold"
+SWITCH_SHIELD_TRANSFORM = "shield_transform"
 
 DEFAULT_EXCHANGE_FEE = 2.0
 DEFAULT_VAT_RATE = 0.23
