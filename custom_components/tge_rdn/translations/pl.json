@@ -18,6 +18,14 @@
           "dealer_tariff": "Taryfa sprzedawcy",
           "dist_tariff": "Taryfa dystrybucyjna"
         }
+      },
+      "shield": {
+        "title": "Tarcza",
+        "description": "Tarcza ogranicza średnią cenę energii netto w miesiącu do progu. Zaznacz, jeśli tarcza jest aktywna w Twojej umowie u sprzedawcy. Próg podaj w gr/kWh netto (bez dystrybucji).",
+        "data": {
+          "shield_enabled": "Tarcza aktywowana u sprzedawcy",
+          "shield_threshold_gr_kwh": "Próg tarczy (gr/kWh netto)"
+        }
       }
     }
   },
@@ -39,6 +47,14 @@
         "data": {
           "dealer_tariff": "Taryfa sprzedawcy",
           "dist_tariff": "Taryfa dystrybucyjna"
+        }
+      },
+      "shield": {
+        "title": "Tarcza",
+        "description": "Tarcza ogranicza średnią cenę energii netto w miesiącu do progu. Zaznacz, jeśli tarcza jest aktywna w Twojej umowie u sprzedawcy. Próg podaj w gr/kWh netto (bez dystrybucji).",
+        "data": {
+          "shield_enabled": "Tarcza aktywowana u sprzedawcy",
+          "shield_threshold_gr_kwh": "Próg tarczy (gr/kWh netto)"
         }
       }
     }
@@ -84,12 +100,34 @@
         "state_attributes": {
           "description": "Miesięczna opłata handlowa (trading/commercial fee)"
         }
+      },
+      "shield_threshold": {
+        "state_attributes": {
+          "description": "Próg tarczy: cena energii netto (PLN/MWh, bez dystrybucji), powyżej której tarcza ogranicza średnią miesięczną"
+        }
       }
     },
     "binary_sensor": {
       "is_dynamic_tariff": {
         "state_attributes": {
           "description": "Wskazuje czy wybrana taryfa sprzedawcy jest dynamiczna (cena z TGE RDN)"
+        }
+      },
+      "shield_active": {
+        "state_attributes": {
+          "description": "Wskazuje, że tarcza jest w Twojej umowie (włączona w opcjach). Nie oznacza, że ceny są teraz transformowane"
+        }
+      },
+      "hourly_energy_price": {
+        "state_attributes": {
+          "description": "Włączone, gdy cena energii zmienia się co godzinę wraz z ceną TGE (taryfa dynamiczna bez transformacji przez tarczę)"
+        }
+      }
+    },
+    "switch": {
+      "shield_transform": {
+        "state_attributes": {
+          "description": "Transformacja cen przez tarczę: gdy włączona, cena energii jest płaska i równa progowi tarczy. Steruje nią EMS, nigdy integracja"
         }
       }
     }

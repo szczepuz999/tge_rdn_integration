@@ -18,6 +18,14 @@
           "dealer_tariff": "Dealer Tariff",
           "dist_tariff": "Distribution Tariff"
         }
+      },
+      "shield": {
+        "title": "TGE RDN Configuration - Step 3",
+        "description": "The shield limits the monthly average netto energy price to a threshold. Enable it if the shield is active in your contract with the seller. Enter the threshold in gr/kWh netto (excluding distribution).",
+        "data": {
+          "shield_enabled": "Shield activated at the seller",
+          "shield_threshold_gr_kwh": "Shield threshold (gr/kWh netto)"
+        }
       }
     }
   },
@@ -39,6 +47,14 @@
         "data": {
           "dealer_tariff": "Seller Tariff",
           "dist_tariff": "Distribution Tariff"
+        }
+      },
+      "shield": {
+        "title": "TGE RDN Options - Step 3",
+        "description": "The shield limits the monthly average netto energy price to a threshold. Enable it if the shield is active in your contract with the seller. Enter the threshold in gr/kWh netto (excluding distribution).",
+        "data": {
+          "shield_enabled": "Shield activated at the seller",
+          "shield_threshold_gr_kwh": "Shield threshold (gr/kWh netto)"
         }
       }
     }
@@ -84,12 +100,34 @@
         "state_attributes": {
           "description": "Monthly trading/commercial fee (opłata handlowa)"
         }
+      },
+      "shield_threshold": {
+        "state_attributes": {
+          "description": "Shield threshold: netto energy price (PLN/MWh, excluding distribution) above which the shield limits the monthly average"
+        }
       }
     },
     "binary_sensor": {
       "is_dynamic_tariff": {
         "state_attributes": {
           "description": "Indicates whether the selected seller tariff is dynamic (price from TGE RDN)"
+        }
+      },
+      "shield_active": {
+        "state_attributes": {
+          "description": "Indicates that the shield is part of your contract (enabled in options). It does not mean prices are being transformed right now"
+        }
+      },
+      "hourly_energy_price": {
+        "state_attributes": {
+          "description": "On when the energy price changes hourly with the TGE price (dynamic tariff without the shield transform)"
+        }
+      }
+    },
+    "switch": {
+      "shield_transform": {
+        "state_attributes": {
+          "description": "Shield price transformation: when on, the energy price is flat and equal to the shield threshold. Controlled by the EMS, never by the integration"
         }
       }
     }
