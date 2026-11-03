@@ -455,5 +455,78 @@ class TestShieldBinarySensors(unittest.TestCase):
         s.async_write_ha_state.assert_called_once()
 
 
+class TestShieldTransformSwitch(unittest.TestCase):
+    def setUp(self):
+        self.tariffs = real_tariffs()
+
+    def make_switch(self, options=None):
+        from custom_components.tge_rdn.switch import TGEShieldTransformSwitch
+        state = ShieldTransformState()
+        sw = TGEShieldTransformSwitch(MockEntry(options or dict(PSTRYK)), self.tariffs, state)
+        sw.async_write_ha_state = MagicMock()
+        return sw, state
+
+    def test_identity(self):
+        sw, _ = self.make_switch()
+        self.assertEqual(sw._attr_unique_id, f"{DOMAIN}_test_entry_{SWITCH_SHIELD_TRANSFORM}")
+        self.assertEqual(sw._attr_name, "Transformacja cen przez tarczę")
+        self.assertEqual(sw._attr_icon, "mdi:shield-sync")
+
+    def test_turn_on_off(self):
+        sw, state = self.make_switch()
+        notified = []
+        state.add_listener(lambda: notified.append(state.active))
+        self.assertFalse(sw.is_on)
+        asyncio.run(sw.async_turn_on())
+        self.assertTrue(state.active)
+        self.assertTrue(sw.is_on)
+        asyncio.run(sw.async_turn_off())
+        self.assertFalse(state.active)
+        self.assertFalse(sw.is_on)
+        self.assertEqual(notified, [True, False])
+        self.assertEqual(sw.async_write_ha_state.call_count, 2)
+
+    def run_added(self, sw, last_state):
+        from custom_components.tge_rdn import switch as sw_mod
+        removers = []
+        sw.async_on_remove = removers.append
+        sw.async_get_last_state = AsyncMock(return_value=last_state)
+        with patch.object(sw_mod.SwitchEntity, "async_added_to_hass", AsyncMock(), create=True):
+            asyncio.run(sw.async_added_to_hass())
+        return removers
+
+    def test_restore_on(self):
+        sw, state = self.make_switch()
+        removers = self.run_added(sw, MagicMock(state="on"))
+        self.assertTrue(state.active)
+        self.assertEqual(len(removers), 1)
+        # listener re-renders the switch on EMS changes
+        sw.async_write_ha_state.reset_mock()
+        state.set_active(False)
+        sw.async_write_ha_state.assert_called_once()
+
+    def test_restore_off_or_missing(self):
+        for last in (MagicMock(state="off"), MagicMock(state="unavailable"), None):
+            sw, state = self.make_switch()
+            self.run_added(sw, last)
+            self.assertFalse(state.active)
+
+    def test_available_follows_shield_enabled(self):
+        sw, _ = self.make_switch(dict(PSTRYK))
+        self.assertTrue(sw.available)
+        sw, state = self.make_switch({**PSTRYK, CONF_SHIELD_ENABLED: False})
+        self.assertFalse(sw.available)
+        # state is kept while unavailable
+        asyncio.run(sw.async_turn_on())
+        self.assertTrue(sw.is_on)
+        sw, _ = self.make_switch(dict(TAURON))
+        self.assertFalse(sw.available)
+
+    def test_unavailable_switch_has_no_price_effect(self):
+        sensor, state = make_sensor(make_options(**{CONF_SHIELD_ENABLED: False}), active=False)
+        state.set_active(True)
+        self.assertEqual(sensor._price_breakdown(300, NOW)["price_energy_netto"], 380)
+
+
 if __name__ == "__main__":
     unittest.main()
