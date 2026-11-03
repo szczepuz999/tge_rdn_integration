@@ -21,13 +21,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import storage
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
     UpdateFailed,
 )
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -70,6 +71,7 @@ from .const import (
     UPDATE_INTERVAL_FREQUENT,
     SENSOR_SHIELD_THRESHOLD,
 )
+from .price_cache import FetchError, PriceCache
 from .shield import (
     ShieldTransformState,
     energy_price_netto,
@@ -192,11 +194,6 @@ def resolve_zone(zones: dict, dt: datetime, is_holiday: bool) -> tuple:
 
     return (default_zone or "all", default_rate)
 
-class DataNotAvailableError(Exception):
-    """Custom exception for missing data."""
-    pass
-
-
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -248,12 +245,172 @@ async def async_setup_entry(
         entities.append(TGEShieldThresholdSensor(entry, tariffs_data))
 
     async_add_entities(entities, True)
-    async_track_time_interval(hass, coordinator.hourly_update_callback, timedelta(minutes=5))
+    # Recompute prices exactly at each hour boundary. This normally makes no
+    # network request (complete days are cached), see price_cache.py.
+    entry.async_on_unload(
+        async_track_time_change(hass, coordinator.hourly_update_callback, minute=0, second=0)
+    )
 
     if coordinator.data:
         today_ok = coordinator.data.get("today") is not None
         tomorrow_ok = coordinator.data.get("tomorrow") is not None
         _LOGGER.info(f"✅ TGE RDN v{VERSION} ready! Today: {'✅' if today_ok else '❌'}, Tomorrow: {'✅' if tomorrow_ok else '❌'}")
+
+
+def fetch_tge_day(target_date: datetime) -> Optional[Dict[str, Any]]:
+    """Fetch and parse the TGE RDN table for one day (blocking, run in executor).
+
+    Returns None if the page has no prices for that date yet. Raises FetchError
+    on network-level failures (timeout, HTTP error, page without the table).
+    """
+    try:
+        date_str = target_date.strftime("%Y-%m-%d")
+        # IMPORTANT: The TGE website shows prices for the NEXT day after dateShow parameter
+        # To get prices for date X, we need to request dateShow=X-1 (previous day)
+        previous_day = target_date - timedelta(days=1)
+        date_param = previous_day.strftime("%d-%m-%Y")
+        url_with_date = f"{TGE_PAGE_URL}?dateShow={date_param}"
+        _LOGGER.debug(f"🔍 Fetching table data for: {date_str} from {url_with_date}")
+
+        try:
+            response = requests.get(url_with_date, timeout=30, headers={
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            })
+        except requests.RequestException as err:
+            raise FetchError(f"request to TGE failed: {err}") from err
+        if response.status_code != 200:
+            raise FetchError(f"TGE page returned HTTP {response.status_code}")
+
+        soup = BeautifulSoup(response.text, 'html.parser')
+        
+        # Find the main table
+        table = soup.find('table', {'id': 'rdn'})
+        if not table:
+            table = soup.find('table', class_='table-rdb')
+        
+        if not table:
+            # Usually a WAF/captcha page or a layout change: back off.
+            raise FetchError("price table not found on TGE page")
+        
+        # Parse rows
+        rows = table.find_all('tr')
+        hourly_data = []
+        negative_hours = 0
+        
+        for row in rows[2:]:  # Skip header rows
+            cells = row.find_all('td')
+            if len(cells) < 3:
+                continue
+            
+            # First cell contains date and hour: "2025-11-22_H01"
+            date_hour_text = cells[0].get_text(strip=True)
+            
+            # Skip quarter-hour entries
+            if '_Q' in date_hour_text:
+                continue
+            
+            # Parse date and hour: format 2025-11-22_H01 or 2025-11-22_H02a
+            match = re.match(r'(\d{4}-\d{2}-\d{2})_H(\d{2})([a-z]?)', date_hour_text)
+            if not match:
+                continue
+            
+            row_date_str = match.group(1)
+            hour_num = int(match.group(2))
+            dst_marker = match.group(3)
+            
+            # Only process rows for target date
+            if row_date_str != date_str:
+                continue
+            
+            # Parse price - try multiple columns
+            price = None
+            
+            # Try Fixing I price (column 2) - PRIMARY SOURCE
+            if len(cells) > 2:
+                price_text = cells[2].get_text(strip=True)
+                if price_text and price_text != '-':
+                    price_text = price_text.replace(',', '.').replace(' ', '')
+                    try:
+                        price = float(price_text)
+                    except ValueError:
+                        pass
+            
+            # If no Fixing I, try Fixing II price (column 7)
+            if price is None and len(cells) > 7:
+                price_text = cells[7].get_text(strip=True)
+                if price_text and price_text != '-':
+                    price_text = price_text.replace(',', '.').replace(' ', '')
+                    try:
+                        price = float(price_text)
+                    except ValueError:
+                        pass
+            
+            # If still no price, try weighted average from all trading (column 13)
+            if price is None and len(cells) > 13:
+                price_text = cells[13].get_text(strip=True)
+                if price_text and price_text != '-':
+                    price_text = price_text.replace(',', '.').replace(' ', '')
+                    try:
+                        price = float(price_text)
+                    except ValueError:
+                        pass
+            
+            if price is None:
+                continue
+            
+            if price < 0:
+                negative_hours += 1
+            
+            hour_datetime = target_date.replace(
+                hour=hour_num - 1,  # H01 = 00:00-01:00
+                minute=0,
+                second=0,
+                microsecond=0
+            )
+            
+            hourly_data.append({
+                'time': hour_datetime.isoformat(),
+                'hour': hour_num,
+                'price': price,
+                'is_negative': price < 0,
+                'dst_marker': dst_marker
+            })
+        
+        if not hourly_data:
+            _LOGGER.debug(f"No data for {date_str}")
+            return None
+        
+        # Sort by hour
+        hourly_data.sort(key=lambda x: x['hour'])
+        
+        # Calculate statistics
+        prices = [item['price'] for item in hourly_data]
+        
+        result = {
+            "date": target_date.date().isoformat(),
+            "hourly_data": hourly_data,
+            "average_price": sum(prices) / len(prices) if prices else 0,
+            "min_price": min(prices) if prices else 0,
+            "max_price": max(prices) if prices else 0,
+            "total_hours": len(hourly_data),
+            "negative_hours": negative_hours,
+        }
+        
+        _LOGGER.debug(f"✅ Found {len(hourly_data)} hours for {date_str}")
+        return result
+        
+    except FetchError:
+        raise
+    except Exception as e:
+        raise FetchError(f"error parsing table for {target_date.date()}: {e}") from e
+
+
+STORAGE_VERSION = 1
+
+
+def storage_key(entry_id: str) -> str:
+    """Key of the on-disk price cache (.storage/tge_rdn.<entry_id>)."""
+    return f"{DOMAIN}.{entry_id}"
 
 
 class TGERDNDataUpdateCoordinator(DataUpdateCoordinator):
@@ -263,9 +420,8 @@ class TGERDNDataUpdateCoordinator(DataUpdateCoordinator):
         """Initialize coordinator."""
         self.hass = hass
         self.entry = entry
-        self.tomorrow_data_available = False
-        self.last_tomorrow_check = None
-        self.last_hour_updated = datetime.now().hour
+        self.cache = PriceCache()
+        self._store = storage.Store(hass, STORAGE_VERSION, storage_key(entry.entry_id))
 
         super().__init__(
             hass,
@@ -274,14 +430,10 @@ class TGERDNDataUpdateCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=self._get_update_interval()),
         )
 
-    @callback
     async def hourly_update_callback(self, now: datetime) -> None:
-        """Check for hour changes."""
-        current_hour = now.hour
-        if self.last_hour_updated != current_hour:
-            _LOGGER.info(f"⏰ Hour boundary: {self.last_hour_updated}:XX → {current_hour}:XX")
-            self.last_hour_updated = current_hour
-            await self.async_request_refresh()
+        """Refresh at the hour boundary (served from cache when possible)."""
+        _LOGGER.debug(f"⏰ Hour boundary: {now.hour}:00")
+        await self.async_request_refresh()
 
     def _get_update_interval(self) -> int:
         """Get update interval based on time."""
@@ -297,246 +449,49 @@ class TGERDNDataUpdateCoordinator(DataUpdateCoordinator):
         else:
             return 1800
 
-    def _parse_html_table_for_date(self, target_date: datetime) -> Optional[Dict[str, Any]]:
-        """Parse TGE HTML table to extract price data for specific date."""
-        try:
-            date_str = target_date.strftime("%Y-%m-%d")
-            # IMPORTANT: The TGE website shows prices for the NEXT day after dateShow parameter
-            # To get prices for date X, we need to request dateShow=X-1 (previous day)
-            previous_day = target_date - timedelta(days=1)
-            date_param = previous_day.strftime("%d-%m-%Y")
-            url_with_date = f"{TGE_PAGE_URL}?dateShow={date_param}"
-            _LOGGER.debug(f"🔍 Fetching table data for: {date_str} from {url_with_date}")
-
-            response = requests.get(url_with_date, timeout=30, headers={
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-            })
-            if response.status_code != 200:
-                _LOGGER.warning(f"Failed to access TGE page: HTTP {response.status_code}")
-                return None
-
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Find the main table
-            table = soup.find('table', {'id': 'rdn'})
-            if not table:
-                table = soup.find('table', class_='table-rdb')
-            
-            if not table:
-                _LOGGER.warning("Could not find price table")
-                return None
-            
-            # Parse rows
-            rows = table.find_all('tr')
-            hourly_data = []
-            negative_hours = 0
-            
-            for row in rows[2:]:  # Skip header rows
-                cells = row.find_all('td')
-                if len(cells) < 3:
-                    continue
-                
-                # First cell contains date and hour: "2025-11-22_H01"
-                date_hour_text = cells[0].get_text(strip=True)
-                
-                # Skip quarter-hour entries
-                if '_Q' in date_hour_text:
-                    continue
-                
-                # Parse date and hour: format 2025-11-22_H01 or 2025-11-22_H02a
-                match = re.match(r'(\d{4}-\d{2}-\d{2})_H(\d{2})([a-z]?)', date_hour_text)
-                if not match:
-                    continue
-                
-                row_date_str = match.group(1)
-                hour_num = int(match.group(2))
-                dst_marker = match.group(3)
-                
-                # Only process rows for target date
-                if row_date_str != date_str:
-                    continue
-                
-                # Parse price - try multiple columns
-                price = None
-                
-                # Try Fixing I price (column 2) - PRIMARY SOURCE
-                if len(cells) > 2:
-                    price_text = cells[2].get_text(strip=True)
-                    if price_text and price_text != '-':
-                        price_text = price_text.replace(',', '.').replace(' ', '')
-                        try:
-                            price = float(price_text)
-                        except ValueError:
-                            pass
-                
-                # If no Fixing I, try Fixing II price (column 7)
-                if price is None and len(cells) > 7:
-                    price_text = cells[7].get_text(strip=True)
-                    if price_text and price_text != '-':
-                        price_text = price_text.replace(',', '.').replace(' ', '')
-                        try:
-                            price = float(price_text)
-                        except ValueError:
-                            pass
-                
-                # If still no price, try weighted average from all trading (column 13)
-                if price is None and len(cells) > 13:
-                    price_text = cells[13].get_text(strip=True)
-                    if price_text and price_text != '-':
-                        price_text = price_text.replace(',', '.').replace(' ', '')
-                        try:
-                            price = float(price_text)
-                        except ValueError:
-                            pass
-                
-                if price is None:
-                    continue
-                
-                if price < 0:
-                    negative_hours += 1
-                
-                hour_datetime = target_date.replace(
-                    hour=hour_num - 1,  # H01 = 00:00-01:00
-                    minute=0,
-                    second=0,
-                    microsecond=0
-                )
-                
-                hourly_data.append({
-                    'time': hour_datetime.isoformat(),
-                    'hour': hour_num,
-                    'price': price,
-                    'is_negative': price < 0,
-                    'dst_marker': dst_marker
-                })
-            
-            if not hourly_data:
-                _LOGGER.debug(f"No data for {date_str}")
-                return None
-            
-            # Sort by hour
-            hourly_data.sort(key=lambda x: x['hour'])
-            
-            # Calculate statistics
-            prices = [item['price'] for item in hourly_data]
-            
-            result = {
-                "date": target_date.date().isoformat(),
-                "hourly_data": hourly_data,
-                "average_price": sum(prices) / len(prices) if prices else 0,
-                "min_price": min(prices) if prices else 0,
-                "max_price": max(prices) if prices else 0,
-                "total_hours": len(hourly_data),
-                "negative_hours": negative_hours,
-            }
-            
-            _LOGGER.debug(f"✅ Found {len(hourly_data)} hours for {date_str}")
-            return result
-            
-        except Exception as e:
-            _LOGGER.error(f"Error parsing table for {target_date.date()}: {e}")
-            return None
-
     async def async_config_entry_first_refresh(self) -> None:
-        """First refresh with immediate fetch."""
+        """Load cached prices from disk, then do the first (guarded) refresh.
+
+        After a restart the cached day is served without a request to TGE, and
+        a failed fetch does not raise ConfigEntryNotReady (whose fast setup
+        retries would bypass the backoff).
+        """
         try:
-            now = datetime.now()
-            _LOGGER.info(f"📡 Initial fetch for {now.date()}")
-
-            today_data = await self._fetch_day_data(now, "today")
-            tomorrow = now + timedelta(days=1)
-            tomorrow_data = await self._fetch_day_data(tomorrow, "tomorrow")
-
-            if tomorrow_data:
-                self.tomorrow_data_available = True
-                self.last_tomorrow_check = now
-
-            self.data = {
-                "today": today_data,
-                "tomorrow": tomorrow_data,
-                "last_update": now,
-            }
+            self.cache = PriceCache.from_dict(await self._store.async_load())
         except Exception as err:
-            _LOGGER.error(f"Error during initial fetch: {err}")
-
+            _LOGGER.warning(f"Could not load cached TGE prices: {err}")
         await super().async_config_entry_first_refresh()
 
     async def _async_update_data(self) -> Dict[str, Any]:
-        """Fetch data from TGE."""
+        """Serve cached prices; fetch from TGE only what is missing (guarded)."""
         if not REQUIRED_LIBRARIES_AVAILABLE:
             raise UpdateFailed(f"Libraries not available: {IMPORT_ERROR}")
 
-        try:
-            now = datetime.now()
-            today_data = await self._fetch_day_data(now, "today")
-            tomorrow_data = await self._handle_tomorrow_data(now)
+        now = datetime.now()
+        if await self.cache.refresh(now, self._fetch_day_data):
+            try:
+                await self._store.async_save(self.cache.to_dict())
+            except Exception as err:
+                _LOGGER.warning(f"Could not save cached TGE prices: {err}")
+        self.update_interval = timedelta(seconds=self._get_update_interval())
+        return self.cache.snapshot(now)
 
-            return {
-                "today": today_data,
-                "tomorrow": tomorrow_data,
-                "last_update": now,
-            }
-        except Exception as err:
-            _LOGGER.error(f"Update error: {err}")
-            raise UpdateFailed(str(err))
+    async def _fetch_day_data(self, date: datetime) -> Optional[Dict[str, Any]]:
+        """Fetch one day from the TGE HTML table.
 
-    async def _handle_tomorrow_data(self, now: datetime) -> Optional[Dict[str, Any]]:
-        """Handle tomorrow data with preservation."""
-        current_time = now.time()
-
-        should_fetch = (
-            time(12, 0) <= current_time <= time(16, 0) or
-            (time(16, 0) < current_time < time(22, 0) and not self.tomorrow_data_available)
+        Returns None if TGE has no prices for that date yet; raises FetchError
+        on network-level failures (handled by PriceCache's backoff).
+        """
+        result = await self.hass.async_add_executor_job(
+            fetch_tge_day, date
         )
-
-        if should_fetch:
-            tomorrow = now + timedelta(days=1)
-            new_data = await self._fetch_day_data(tomorrow, "tomorrow")
-
-            if new_data:
-                if not self.tomorrow_data_available:
-                    _LOGGER.info(f"🎉 Tomorrow data available!")
-                self.tomorrow_data_available = True
-                self.last_tomorrow_check = now
-                return new_data
-            elif self.data and self.data.get("tomorrow"):
-                return self.data.get("tomorrow")
-            else:
-                if current_time.hour >= 12:
-                    _LOGGER.info(f"Tomorrow data not yet available")
-                return None
-        elif self.data and self.data.get("tomorrow"):
-            return self.data.get("tomorrow")
-
-        return None
-
-    async def _fetch_day_data(
-        self, date: datetime, day_type: str
-    ) -> Optional[Dict[str, Any]]:
-        """Fetch data for specific date from HTML table."""
-        try:
-            _LOGGER.debug(f"📥 Fetching {day_type} from HTML table...")
-            
-            result = await self.hass.async_add_executor_job(
-                self._parse_html_table_for_date, date
-            )
-
-            if not result:
-                _LOGGER.debug(f"No data for {day_type} ({date.date()})")
-                return None
-
-            hours = len(result.get('hourly_data', []))
-            avg = result.get('average_price', 0)
-            _LOGGER.info(f"✅ {day_type.title()} ({date.date()}): {hours}h, avg {avg:.2f}")
-
-            return result
-        except DataNotAvailableError:
+        if not result:
+            _LOGGER.debug(f"No TGE data yet for {date.date()}")
             return None
-        except Exception as err:
-            _LOGGER.error(f"Error fetching {day_type}: {err}")
-            return None
-
-
+        hours = len(result.get('hourly_data', []))
+        avg = result.get('average_price', 0)
+        _LOGGER.info(f"✅ TGE prices for {date.date()}: {hours}h, avg {avg:.2f}")
+        return result
 
 
 # Polish entity names (fixed, not translated)
@@ -923,6 +878,10 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             "dst_support": True,
             "price_source": "Fixing I",
             "last_update": data.get("last_update"),
+            "last_fetch": data.get("last_fetch"),
+            "last_fetch_error": data.get("last_fetch_error"),
+            "fetch_failures": data.get("fetch_failures", 0),
+            "next_fetch_allowed": data.get("next_fetch_allowed"),
             "unit": self._unit,
             "is_working_day": self._is_working_day(),
             "vat_rate": self._vat,

@@ -37,6 +37,14 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     _LOGGER.info("♻️ TGE RDN options changed, reloading...")
     await hass.config_entries.async_reload(entry.entry_id)
 
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete the on-disk price cache when the entry is removed."""
+    from homeassistant.helpers import storage
+    from .sensor import STORAGE_VERSION, storage_key
+
+    await storage.Store(hass, STORAGE_VERSION, storage_key(entry.entry_id)).async_remove()
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

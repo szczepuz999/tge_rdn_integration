@@ -530,3 +530,54 @@ class TestShieldTransformSwitch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFetchTgeDay(unittest.TestCase):
+    """fetch_tge_day: network-level failures become FetchError (-> backoff)."""
+
+    def setUp(self):
+        from custom_components.tge_rdn import sensor
+        from custom_components.tge_rdn.price_cache import FetchError
+        self.sensor = sensor
+        self.FetchError = FetchError
+        self.target = datetime(2025, 11, 22)
+
+    def _response(self, status=200, text=""):
+        r = MagicMock()
+        r.status_code = status
+        r.text = text
+        return r
+
+    def test_timeout_raises_fetch_error(self):
+        import requests
+        with patch.object(self.sensor.requests, "get", side_effect=requests.Timeout("read timeout")):
+            with self.assertRaises(self.FetchError):
+                self.sensor.fetch_tge_day(self.target)
+
+    def test_http_403_raises_fetch_error(self):
+        with patch.object(self.sensor.requests, "get", return_value=self._response(403)):
+            with self.assertRaises(self.FetchError):
+                self.sensor.fetch_tge_day(self.target)
+
+    def test_page_without_table_raises_fetch_error(self):
+        page = "<html><body>Checking your browser...</body></html>"
+        with patch.object(self.sensor.requests, "get", return_value=self._response(200, page)):
+            with self.assertRaises(self.FetchError):
+                self.sensor.fetch_tge_day(self.target)
+
+    def test_sample_page_parses(self):
+        path = os.path.join(os.path.dirname(__file__), "tge_page_sample.html")
+        with open(path, encoding="utf-8") as f:
+            page = f.read()
+        with patch.object(self.sensor.requests, "get", return_value=self._response(200, page)):
+            day = self.sensor.fetch_tge_day(self.target)
+        # the saved sample is truncated: it contains only the H01 row
+        self.assertEqual(day["date"], "2025-11-22")
+        self.assertEqual(day["hourly_data"][0]["hour"], 1)
+
+    def test_date_not_on_page_returns_none(self):
+        path = os.path.join(os.path.dirname(__file__), "tge_page_sample.html")
+        with open(path, encoding="utf-8") as f:
+            page = f.read()
+        with patch.object(self.sensor.requests, "get", return_value=self._response(200, page)):
+            self.assertIsNone(self.sensor.fetch_tge_day(datetime(2025, 11, 30)))
