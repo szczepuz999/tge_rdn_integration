@@ -195,5 +195,205 @@ class TestShieldPure(unittest.TestCase):
         unsub()  # idempotent
 
 
+class MockCoordinator:
+    def __init__(self, data=None):
+        self.data = data if data is not None else {}
+
+
+class MockEntry:
+    def __init__(self, options):
+        self.entry_id = "test_entry"
+        self.options = options
+
+
+DIST = {CONF_DISTRIBUTOR: "PGE Dystrybucja", CONF_DIST_TARIFF: "G11", CONF_VAT_RATE: 0.23}
+DIST_G11 = 389.59
+
+
+def make_options(seller=PSTRYK, **extra):
+    opts = dict(seller)
+    opts.update(DIST)
+    if seller is PSTRYK:
+        opts[CONF_EXCHANGE_FEE] = 80.0
+    opts.update(extra)
+    return opts
+
+
+def make_sensor(options=None, active=False, now=NOW, tariffs_data=None, data=None,
+                sensor_type="current_price"):
+    """Build a TGERDNSensor with an overridable clock and a shield state."""
+    from custom_components.tge_rdn.sensor import TGERDNSensor
+    state = ShieldTransformState()
+    state.set_active(active)
+    sensor = TGERDNSensor(
+        MockCoordinator(data), MockEntry(options or make_options()), sensor_type,
+        tariffs_data, state,
+    )
+    sensor._now = lambda: now
+    return sensor, state
+
+
+class TestSensorPricing(unittest.TestCase):
+    """TGERDNSensor pricing with the price shield (Pstryk Dynamic, fee 80)."""
+
+    def test_switch_off_raw_pricing(self):
+        sensor, _ = make_sensor(active=False)
+        b = sensor._price_breakdown(300, NOW)
+        self.assertEqual(b["price_energy_netto"], 380)
+        self.assertFalse(b["shield_applied"])
+        self.assertAlmostEqual(
+            sensor._compute_total(300, NOW), (380 + DIST_G11) * 1.23, places=4
+        )
+
+    def test_switch_on_flat_threshold(self):
+        sensor, _ = make_sensor(active=True)
+        b = sensor._price_breakdown(300, NOW)
+        self.assertEqual(b["price_energy_netto"], 580)
+        self.assertTrue(b["shield_applied"])
+        # (580 + 389.59) * 1.23 = 1192.5957 (the plan text says 1190.5957, an arithmetic slip)
+        self.assertAlmostEqual(sensor._compute_total(300, NOW), (580 + DIST_G11) * 1.23, places=4)
+        self.assertAlmostEqual(sensor._compute_total(300, NOW), 1192.5957, places=4)
+
+    def test_flat_price_regardless_of_tge(self):
+        sensor, _ = make_sensor(active=True)
+        for tge in (900, -50, 0, 300):
+            self.assertEqual(sensor._price_breakdown(tge, NOW)["price_energy_netto"], 580, tge)
+
+    def test_includes_exchange_fee(self):
+        import copy
+        tariffs = copy.deepcopy(real_tariffs())
+        t = find_seller_tariff(tariffs, "Pstryk", "Dynamic")
+        t["price_shield"]["includes_exchange_fee"] = True
+        sensor, _ = make_sensor(active=True, tariffs_data=tariffs)
+        self.assertEqual(sensor._price_breakdown(300, NOW)["price_energy_netto"], 500)
+
+    def test_shield_disabled_in_options(self):
+        sensor, _ = make_sensor(make_options(**{CONF_SHIELD_ENABLED: False}), active=True)
+        b = sensor._price_breakdown(300, NOW)
+        self.assertEqual(b["price_energy_netto"], 380)
+        self.assertFalse(b["shield_applied"])
+
+    def test_month_boundary(self):
+        now = datetime(2026, 10, 31, 15, 0)
+        sensor, _ = make_sensor(active=True, now=now)
+        tomorrow = datetime(2026, 11, 1, 10, 0)
+        b = sensor._price_breakdown(300, tomorrow)
+        self.assertFalse(b["shield_applied"])
+        self.assertEqual(b["price_energy_netto"], 380)
+        today_hour = datetime(2026, 10, 31, 20, 0)
+        b = sensor._price_breakdown(300, today_hour)
+        self.assertTrue(b["shield_applied"])
+        self.assertEqual(b["price_energy_netto"], 580)
+
+    def test_attributes_under_transform(self):
+        prices = {h: 100.0 + h * 10 for h in range(1, 25)}
+        prices[3] = -50.0
+        data = {
+            "today": {
+                "date": "2026-11-15", "total_hours": 24, "average_price": 1.0,
+                "hourly_data": [
+                    {"hour": h, "time": datetime(2026, 11, 15, h - 1).isoformat(), "price": p}
+                    for h, p in prices.items()
+                ],
+            },
+            "tomorrow": {
+                "date": "2026-11-16", "total_hours": 1, "average_price": 1.0,
+                "hourly_data": [
+                    {"hour": 1, "time": datetime(2026, 11, 16, 0).isoformat(), "price": 77.0}
+                ],
+            },
+            "last_update": NOW,
+        }
+        sensor, _ = make_sensor(active=True, data=data)
+        attrs = sensor.extra_state_attributes
+        rows = attrs["prices_today_gross"]
+        self.assertEqual(len(rows), 24)
+        for row in rows:
+            self.assertEqual(row["price_tge"], prices[row["hour"]])  # raw
+            self.assertTrue(row["shield_applied"])
+            self.assertEqual(row["exchange_fee"], 80.0)
+            self.assertEqual(row["price_energy_netto"], 580)
+            self.assertIn("distribution_zone", row)
+            self.assertEqual(row["distribution_netto"], DIST_G11)
+        self.assertEqual(
+            list(rows[0].keys()),
+            ["hour", "time", "price_tge", "exchange_fee", "price_energy_netto",
+             "shield_applied", "distribution_zone", "distribution_netto",
+             "price_gross_pln_mwh", "price_gross"],
+        )
+        self.assertEqual(rows[0]["price_gross_pln_mwh"], round((580 + DIST_G11) * 1.23, 2))
+        self.assertEqual(attrs["prices_tomorrow_gross"][0]["price_tge"], 77.0)
+        self.assertTrue(attrs["prices_tomorrow_gross"][0]["shield_applied"])
+        self.assertTrue(attrs["shield_transform_active"])
+        self.assertTrue(attrs["shield_enabled"])
+        self.assertEqual(attrs["shield_threshold_netto_pln_mwh"], 500)
+        self.assertFalse(attrs["shield_includes_exchange_fee"])
+        self.assertEqual(attrs["vat_rate"], 0.23)
+
+    def test_static_seller_unaffected(self):
+        opts = make_options(PGE_STATIC)
+        opts[CONF_SHIELD_ENABLED] = True
+        for active in (False, True):
+            sensor, _ = make_sensor(opts, active=active)
+            b = sensor._price_breakdown(300, NOW)
+            self.assertEqual(b["exchange_fee"], 0)
+            self.assertAlmostEqual(b["price_energy_netto"], 504.07)
+            self.assertFalse(b["shield_applied"])
+            attrs = sensor.extra_state_attributes if sensor.coordinator.data else {}
+            self.assertEqual(attrs, {})
+        sensor, _ = make_sensor(opts, active=True, data={"today": None, "last_update": NOW})
+        attrs = sensor.extra_state_attributes
+        self.assertFalse(attrs["shield_transform_active"])
+        self.assertIsNone(attrs["shield_threshold_netto_pln_mwh"])
+
+
+class TestFeesAndThreshold(unittest.TestCase):
+    def setUp(self):
+        self.tariffs = real_tariffs()
+
+    def fee_sensor(self, options):
+        from custom_components.tge_rdn.sensor import TGEFixedFeeSensor
+        return TGEFixedFeeSensor(
+            MockEntry(options), "trade_fee", "Trade Fee", CONF_TRADE_FEE, 0.0, self.tariffs
+        )
+
+    def test_trade_fee_with_shield(self):
+        s = self.fee_sensor(make_options(TAURON, **{CONF_SHIELD_ENABLED: True}))
+        self.assertAlmostEqual(s.native_value, (0 + 19.10) * 1.23, places=6)
+        attrs = s.extra_state_attributes
+        self.assertEqual(attrs["trade_fee_base"], 0)
+        self.assertEqual(attrs["trade_fee_shield"], 19.10)
+
+    def test_trade_fee_shield_disabled(self):
+        s = self.fee_sensor(make_options(TAURON))
+        self.assertEqual(s.native_value, 0)
+        self.assertEqual(s.extra_state_attributes["trade_fee_shield"], 0)
+
+    def test_other_fee_untouched(self):
+        from custom_components.tge_rdn.sensor import TGEFixedFeeSensor
+        s = TGEFixedFeeSensor(
+            MockEntry(make_options(TAURON, **{CONF_SHIELD_ENABLED: True})),
+            "capacity_fee", "Capacity Fee", CONF_CAPACITY_FEE, 0.0, self.tariffs,
+        )
+        self.assertEqual(s.extra_state_attributes, {})
+
+    def test_threshold_sensor(self):
+        from custom_components.tge_rdn.sensor import TGEShieldThresholdSensor
+        s = TGEShieldThresholdSensor(MockEntry(make_options()), self.tariffs)
+        self.assertTrue(s.available)
+        self.assertEqual(s.native_value, 500)
+        self.assertEqual(s.state, 500)
+        self.assertEqual(s.extra_state_attributes["threshold_gr_kwh"], 50)
+        self.assertEqual(s.extra_state_attributes["seller"], "Pstryk")
+        self.assertEqual(s._attr_native_unit_of_measurement, "PLN/MWh")
+        self.assertEqual(s._attr_unique_id, f"{DOMAIN}_test_entry_{SENSOR_SHIELD_THRESHOLD}")
+
+    def test_threshold_sensor_unavailable_when_disabled(self):
+        from custom_components.tge_rdn.sensor import TGEShieldThresholdSensor
+        s = TGEShieldThresholdSensor(MockEntry(make_options(TAURON)), self.tariffs)
+        self.assertFalse(s.available)
+        self.assertIsNone(s.native_value)  # never 0
+
+
 if __name__ == "__main__":
     unittest.main()

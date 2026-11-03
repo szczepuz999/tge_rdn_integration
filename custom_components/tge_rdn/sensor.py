@@ -20,6 +20,7 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
@@ -67,6 +68,13 @@ from .const import (
     UPDATE_INTERVAL_CURRENT,
     UPDATE_INTERVAL_NEXT_DAY,
     UPDATE_INTERVAL_FREQUENT,
+    SENSOR_SHIELD_THRESHOLD,
+)
+from .shield import (
+    ShieldTransformState,
+    energy_price_netto,
+    resolve_shield,
+    shield_applies,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -210,10 +218,12 @@ async def async_setup_entry(
     coordinator = TGERDNDataUpdateCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
 
+    shield_state = hass.data[DOMAIN][entry.entry_id]["shield_state"]
+
     entities = [
-        TGERDNSensor(coordinator, entry, "current_price", tariffs_data),
-        TGERDNSensor(coordinator, entry, "next_hour_price", tariffs_data),
-        TGERDNSensor(coordinator, entry, "daily_average", tariffs_data),
+        TGERDNSensor(coordinator, entry, "current_price", tariffs_data, shield_state),
+        TGERDNSensor(coordinator, entry, "next_hour_price", tariffs_data, shield_state),
+        TGERDNSensor(coordinator, entry, "daily_average", tariffs_data, shield_state),
     ]
 
     # Fixed monthly fees
@@ -227,6 +237,15 @@ async def async_setup_entry(
 
     for fee_id, fee_name, conf_key, def_val in fees:
         entities.append(TGEFixedFeeSensor(entry, fee_id, fee_name, conf_key, def_val, tariffs_data))
+
+    # Shield threshold sensor: create if shield is enabled, or if it was created
+    # before (an entity that was created once is never removed; it just becomes
+    # unavailable).
+    shield = resolve_shield(entry.options, tariffs_data)
+    threshold_uid = f"{DOMAIN}_{entry.entry_id}_{SENSOR_SHIELD_THRESHOLD}"
+    registry = er.async_get(hass)
+    if shield.enabled or registry.async_get_entity_id("sensor", DOMAIN, threshold_uid):
+        entities.append(TGEShieldThresholdSensor(entry, tariffs_data))
 
     async_add_entities(entities, True)
     async_track_time_interval(hass, coordinator.hourly_update_callback, timedelta(minutes=5))
@@ -530,6 +549,10 @@ ENTITY_NAMES_PL = {
     "subscription_fee": "Opłata abonamentowa",
     "capacity_fee": "Opłata mocowa",
     "trade_fee": "Opłata handlowa",
+    "shield_threshold": "Próg tarczy",
+    "shield_active": "Tarcza aktywna",
+    "hourly_energy_price": "Godzinowa cena energii",
+    "shield_transform": "Transformacja cen przez tarczę",
 }
 
 
@@ -548,6 +571,11 @@ class TGEFixedFeeSensor(SensorEntity):
         self._attr_native_unit_of_measurement = "PLN"
         self._attr_icon = "mdi:cash"
         self._tariffs_data = tariffs_data if tariffs_data is not None else load_tariffs()
+        self._shield = resolve_shield(entry.options, self._tariffs_data)
+
+    def _trade_fee_shield(self) -> float:
+        """Monthly netto surcharge for the shield (only while the shield is enabled)."""
+        return self._shield.trade_fee_shield if self._shield.enabled else 0.0
 
     def _load_fee(self) -> float:
         """Load fee value from tariffs data based on selected distributor/seller."""
@@ -580,18 +608,82 @@ class TGEFixedFeeSensor(SensorEntity):
     def native_value(self) -> float:
         """Return fee value gross (VAT applied to netto tariffs data)."""
         vat = self._entry.options.get(CONF_VAT_RATE, DEFAULT_VAT_RATE)
-        return self._load_fee() * (1 + vat)
+        fee = self._load_fee()
+        if self._fee_id == "trade_fee":
+            fee += self._trade_fee_shield()
+        return fee * (1 + vat)
 
     @property
     def state(self) -> float:
         """Return fee value for test environments that inspect state directly."""
         return self.native_value
 
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        """Return attributes (trade fee: netto base and shield surcharge)."""
+        if self._fee_id != "trade_fee":
+            return {}
+        return {
+            "trade_fee_base": self._load_fee(),
+            "trade_fee_shield": self._trade_fee_shield(),
+        }
+
+
+class TGEShieldThresholdSensor(SensorEntity):
+    """Shield threshold (netto, PLN/MWh)."""
+
+    def __init__(self, entry: ConfigEntry, tariffs_data: dict = None) -> None:
+        """Initialize threshold sensor."""
+        self._entry = entry
+        self._attr_has_entity_name = True
+        self._attr_name = ENTITY_NAMES_PL[SENSOR_SHIELD_THRESHOLD]
+        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_{SENSOR_SHIELD_THRESHOLD}"
+        self._attr_native_unit_of_measurement = "PLN/MWh"
+        self._attr_icon = "mdi:shield-half-full"
+        self._shield = resolve_shield(
+            entry.options, tariffs_data if tariffs_data is not None else load_tariffs()
+        )
+
+    @property
+    def available(self) -> bool:
+        """Unavailable (never 0) when the shield is disabled or not offered."""
+        return self._shield.enabled
+
+    @property
+    def native_value(self) -> Optional[float]:
+        """Return the threshold netto in PLN/MWh."""
+        if not self._shield.enabled:
+            return None
+        return self._shield.threshold_pln_mwh
+
+    @property
+    def state(self) -> Optional[float]:
+        """Return value for test environments that inspect state directly."""
+        return self.native_value
+
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        """Return attributes."""
+        opts = self._entry.options
+        return {
+            "threshold_gr_kwh": self._shield.threshold_gr_kwh,
+            "includes_exchange_fee": self._shield.includes_exchange_fee,
+            "seller": opts.get(CONF_DEALER, ""),
+            "seller_tariff": opts.get(CONF_DEALER_TARIFF, ""),
+        }
+
 
 class TGERDNSensor(CoordinatorEntity, SensorEntity):
     """TGE RDN sensor."""
 
-    def __init__(self, coord, entry: ConfigEntry, sensor_type: str, tariffs_data: dict = None) -> None:
+    def __init__(
+        self,
+        coord,
+        entry: ConfigEntry,
+        sensor_type: str,
+        tariffs_data: dict = None,
+        shield_state: Optional[ShieldTransformState] = None,
+    ) -> None:
         """Initialize sensor."""
         super().__init__(coord)
         self._coord = coord
@@ -608,6 +700,10 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
 
         if tariffs_data is None:
             tariffs_data = load_tariffs()
+
+        # Price shield (tarcza): config from options + runtime transform switch state
+        self._shield = resolve_shield(opts, tariffs_data)
+        self._shield_state = shield_state if shield_state is not None else ShieldTransformState()
 
         # Load seller tariff info
         self._is_dynamic = False
@@ -647,6 +743,15 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             dl = opts.get(CONF_DIST_LOW, DEFAULT_DIST_LOW)
             self._zones = {"all": {"rate": dl, "schedule": [{"default": True}]}}
 
+    def _now(self) -> datetime:
+        """Current local time (overridable in tests)."""
+        return datetime.now()
+
+    async def async_added_to_hass(self) -> None:
+        """Re-render when the shield transform switch changes."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._shield_state.add_listener(self.async_write_ha_state))
+
     @property
     def available(self) -> bool:
         """Return if available."""
@@ -663,7 +768,7 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
         if not REQUIRED_LIBRARIES_AVAILABLE or not self.coordinator.data:
             return None
         try:
-            h = datetime.now().hour
+            h = self._now().hour
             if self._sensor_type == "current_price" and self._last_hour and self._last_hour != h:
                 _LOGGER.info(f"⏰ Current price: {self._last_hour}:XX → {h}:XX")
             self._last_hour = h
@@ -688,15 +793,53 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
                 energy_price = self._seller_prices.get("all")
         return zone_name, dist_rate, energy_price
 
+    def _price_breakdown(self, tge_price: float, when) -> Dict[str, Any]:
+        """Break the price for one hour down into its netto components (PLN/MWh).
+
+        `price_tge` is never modified; the price shield only affects the energy
+        price (flat = threshold while the transform is on, see ADR 0001).
+        """
+        zone_name, dist_rate, seller_price = self._resolve(when)
+        applied = False
+        if seller_price is not None:
+            # static seller tariff: zone price, no shield
+            energy = seller_price + self._fee
+        else:
+            applied = shield_applies(
+                self._shield, self._shield_state.active, when, self._now()
+            )
+            energy = energy_price_netto(
+                tge_price, self._fee, self._negative_prices_allowed, self._shield, applied
+            )
+        return {
+            "exchange_fee": self._fee,
+            "price_energy_netto": energy,
+            "shield_applied": applied,
+            "distribution_zone": zone_name,
+            "distribution_netto": dist_rate,
+            "total_netto": energy + dist_rate,
+        }
+
     def _compute_total(self, tge_price: float, when) -> float:
         """Compute total price in PLN/MWh netto+VAT for given TGE price and time."""
-        zone_name, dist_rate, seller_price = self._resolve(when)
-        if seller_price is not None:
-            base = seller_price
-        else:
-            base = tge_price if self._negative_prices_allowed else max(0, tge_price)
-        subtotal_netto = base + self._fee + dist_rate
-        return subtotal_netto * (1 + self._vat)
+        return self._price_breakdown(tge_price, when)["total_netto"] * (1 + self._vat)
+
+    def _hour_entry(self, h: Dict[str, Any], when) -> Dict[str, Any]:
+        """Build one hourly attribute entry (price_tge stays raw)."""
+        b = self._price_breakdown(h["price"], when)
+        total = b["total_netto"] * (1 + self._vat)
+        return {
+            "hour": h["hour"],
+            "time": h["time"],
+            "price_tge": h["price"],
+            "exchange_fee": b["exchange_fee"],
+            "price_energy_netto": b["price_energy_netto"],
+            "shield_applied": b["shield_applied"],
+            "distribution_zone": b["distribution_zone"],
+            "distribution_netto": b["distribution_netto"],
+            "price_gross_pln_mwh": round(total, 2),
+            "price_gross": round(self._apply_unit(total), 6),
+        }
 
     def _apply_unit(self, mwh: float) -> float:
         if self._unit == UNIT_PLN_KWH: return mwh / 1000
@@ -715,7 +858,7 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
 
     def _is_working_day(self) -> bool:
         """Check if today is a normal working day (not weekend or holiday)."""
-        today = datetime.now().date()
+        today = self._now().date()
         if today.weekday() in (5, 6):
             return False
         return not is_polish_holiday(today)
@@ -723,7 +866,7 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
     def _calc(self) -> Optional[float]:
         """Calculate value."""
         d = self.coordinator.data
-        n = datetime.now()
+        n = self._now()
 
         if self._sensor_type == "current_price":
             td = d.get("today")
@@ -782,11 +925,18 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             "last_update": data.get("last_update"),
             "unit": self._unit,
             "is_working_day": self._is_working_day(),
+            "vat_rate": self._vat,
+            "shield_enabled": self._shield.enabled,
+            "shield_threshold_netto_pln_mwh": (
+                self._shield.threshold_pln_mwh if self._shield.available else None
+            ),
+            "shield_includes_exchange_fee": self._shield.includes_exchange_fee,
+            "shield_transform_active": self._shield_state.active and self._shield.enabled,
         }
 
         if data.get("today"):
             today = data["today"]
-            n = datetime.now()
+            n = self._now()
             attrs["today"] = {
                 "date": today.get("date"),
                 "hours": today.get("total_hours"),
@@ -795,18 +945,11 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             attrs["prices_today_gross"] = []
             for h in today.get("hourly_data", []):
                 when = n.replace(hour=(h["hour"]-1)%24, minute=0, second=0, microsecond=0)
-                total = self._compute_total(h["price"], when)
-                attrs["prices_today_gross"].append({
-                    "hour": h["hour"],
-                    "time": h["time"],
-                    "price_tge": h["price"],
-                    "price_gross_pln_mwh": round(total, 2),
-                    "price_gross": round(self._apply_unit(total), 6),
-                })
+                attrs["prices_today_gross"].append(self._hour_entry(h, when))
 
         if data.get("tomorrow"):
             tomorrow = data["tomorrow"]
-            n = datetime.now()
+            n = self._now()
             attrs["tomorrow"] = {
                 "date": tomorrow.get("date"),
                 "hours": tomorrow.get("total_hours"),
@@ -815,13 +958,6 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             attrs["prices_tomorrow_gross"] = []
             for h in tomorrow.get("hourly_data", []):
                 when = (n + timedelta(days=1)).replace(hour=(h["hour"]-1)%24, minute=0, second=0, microsecond=0)
-                total = self._compute_total(h["price"], when)
-                attrs["prices_tomorrow_gross"].append({
-                    "hour": h["hour"],
-                    "time": h["time"],
-                    "price_tge": h["price"],
-                    "price_gross_pln_mwh": round(total, 2),
-                    "price_gross": round(self._apply_unit(total), 6),
-                })
+                attrs["prices_tomorrow_gross"].append(self._hour_entry(h, when))
 
         return attrs
