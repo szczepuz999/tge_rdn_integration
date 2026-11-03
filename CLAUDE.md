@@ -49,5 +49,5 @@ python -m pytest tests/test_tariff_logic.py::TestTariffLogic::test_single_tariff
 
 ## Other agent docs in the repo (partly stale)
 
-- `.github/instructions/tge-rdn-development.instructions.md` and `.github/prompts/add-tariff.prompt.md` cover the domain model (tariff types G11/G12/G12w/G12n/G13/G13s/G14, bill components) and the add-tariff workflow. Caveat: they describe a 4-step wizard and a `vat_rate` on each seller tariff. The code actually has a 2-step flow, and VAT is a single global option.
+- `.github/instructions/tge-rdn-development.instructions.md` and `.github/prompts/add-tariff.prompt.md` cover the domain model (tariff types G11/G12/G12w/G12n/G13/G13s/G14, bill components) and the add-tariff workflow. Caveat: they describe a 4-step wizard and a `vat_rate` on each seller tariff. The code actually has a 3-step flow (the third, `shield`, only for tariffs with a `price_shield` block), and VAT is a single global option.
 - `.gemini/skills/tge-rdn-dev/references/tariffs_schema.md` documents the current zone-based schema including `price_shield`. The copy in `tge-rdn-dev/` (repo root) is outdated: it documents the old `logic: single|dual_standard|…` / `dist_low|med|high` schema.
