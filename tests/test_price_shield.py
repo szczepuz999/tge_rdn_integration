@@ -395,5 +395,65 @@ class TestFeesAndThreshold(unittest.TestCase):
         self.assertIsNone(s.native_value)  # never 0
 
 
+class TestShieldBinarySensors(unittest.TestCase):
+    def setUp(self):
+        self.tariffs = real_tariffs()
+
+    def shield_active(self, options):
+        from custom_components.tge_rdn.binary_sensor import TGEShieldActiveBinarySensor
+        return TGEShieldActiveBinarySensor(MockEntry(options), self.tariffs, ShieldTransformState())
+
+    def hourly(self, options, active):
+        from custom_components.tge_rdn.binary_sensor import TGEHourlyEnergyPriceBinarySensor
+        state = ShieldTransformState()
+        state.set_active(active)
+        return TGEHourlyEnergyPriceBinarySensor(MockEntry(options), self.tariffs, state), state
+
+    def test_shield_active(self):
+        s = self.shield_active(dict(PSTRYK))
+        self.assertTrue(s.is_on)
+        self.assertTrue(s.extra_state_attributes["available_for_tariff"])
+        self.assertEqual(s.extra_state_attributes["threshold_gr_kwh"], 50)
+        self.assertEqual(s._attr_unique_id, f"{DOMAIN}_test_entry_{SENSOR_SHIELD_ACTIVE}")
+        self.assertFalse(self.shield_active(dict(TAURON)).is_on)
+        self.assertTrue(self.shield_active({**TAURON, CONF_SHIELD_ENABLED: True}).is_on)
+        static = self.shield_active({**PGE_STATIC, CONF_SHIELD_ENABLED: True})
+        self.assertFalse(static.is_on)
+        self.assertFalse(static.extra_state_attributes["available_for_tariff"])
+
+    def test_hourly_energy_price(self):
+        s, state = self.hourly(dict(PSTRYK), active=False)
+        self.assertTrue(s.is_on)
+        state.set_active(True)
+        self.assertFalse(s.is_on)
+        # shield disabled in options: switch has no effect
+        s, _ = self.hourly({**PSTRYK, CONF_SHIELD_ENABLED: False}, active=True)
+        self.assertTrue(s.is_on)
+        # static tariff: never hourly
+        s, _ = self.hourly(dict(PGE_STATIC), active=False)
+        self.assertFalse(s.is_on)
+        # dynamic tariff without shield block
+        s, _ = self.hourly({CONF_DEALER: "PGE Obrót", CONF_DEALER_TARIFF: "Dynamic"}, active=True)
+        self.assertTrue(s.is_on)
+        self.assertEqual(s._attr_unique_id, f"{DOMAIN}_test_entry_{SENSOR_HOURLY_ENERGY_PRICE}")
+
+    def test_hourly_registers_listener(self):
+        from custom_components.tge_rdn import binary_sensor as bs
+        s, state = self.hourly(dict(PSTRYK), active=False)
+        removers = []
+        s.async_write_ha_state = MagicMock()
+        s.async_on_remove = removers.append
+        # base class may or may not provide async_added_to_hass depending on which
+        # test module stubbed it first
+        with patch.object(bs.BinarySensorEntity, "async_added_to_hass", AsyncMock(), create=True):
+            asyncio.run(s.async_added_to_hass())
+        state.set_active(True)
+        s.async_write_ha_state.assert_called_once()
+        self.assertEqual(len(removers), 1)
+        removers[0]()  # unsubscribe
+        state.set_active(False)
+        s.async_write_ha_state.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

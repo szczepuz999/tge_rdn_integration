@@ -16,11 +16,16 @@ from .const import (
     CONF_DEALER,
     CONF_DEALER_TARIFF,
     SENSOR_IS_DYNAMIC,
+    SENSOR_SHIELD_ACTIVE,
+    SENSOR_HOURLY_ENERGY_PRICE,
 )
+from .shield import ShieldTransformState, find_seller_tariff, resolve_shield
 
 _LOGGER = logging.getLogger(__name__)
 
 ENTITY_NAME_PL = "Taryfa dynamiczna"
+ENTITY_NAME_SHIELD_ACTIVE_PL = "Tarcza aktywna"
+ENTITY_NAME_HOURLY_ENERGY_PRICE_PL = "Godzinowa cena energii"
 
 
 def load_tariffs() -> dict:
@@ -40,8 +45,13 @@ async def async_setup_entry(
 ) -> None:
     """Set up binary sensors from config entry."""
     tariffs_data = await hass.async_add_executor_job(load_tariffs)
+    shield_state = hass.data[DOMAIN][entry.entry_id]["shield_state"]
     async_add_entities(
-        [TGEDynamicTariffBinarySensor(entry, tariffs_data)],
+        [
+            TGEDynamicTariffBinarySensor(entry, tariffs_data),
+            TGEShieldActiveBinarySensor(entry, tariffs_data, shield_state),
+            TGEHourlyEnergyPriceBinarySensor(entry, tariffs_data, shield_state),
+        ],
         True,
     )
 
@@ -85,4 +95,89 @@ class TGEDynamicTariffBinarySensor(BinarySensorEntity):
             "seller": opts.get(CONF_DEALER, ""),
             "seller_tariff": opts.get(CONF_DEALER_TARIFF, ""),
             "source": "tariffs.json",
+        }
+
+
+class TGEShieldActiveBinarySensor(BinarySensorEntity):
+    """Binary sensor: the customer has the shield (tarcza) in the contract.
+
+    This does NOT mean the shield is currently transforming prices; that is the
+    "transformacja cen przez tarczę" switch, controlled by the EMS.
+    """
+
+    def __init__(
+        self,
+        entry: ConfigEntry,
+        tariffs_data: dict,
+        shield_state: Optional[ShieldTransformState] = None,
+    ) -> None:
+        """Initialize binary sensor."""
+        self._entry = entry
+        self._tariffs_data = tariffs_data
+        self._shield_state = shield_state if shield_state is not None else ShieldTransformState()
+        self._attr_has_entity_name = True
+        self._attr_name = ENTITY_NAME_SHIELD_ACTIVE_PL
+        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_{SENSOR_SHIELD_ACTIVE}"
+        self._attr_icon = "mdi:shield-check"
+
+    @property
+    def is_on(self) -> bool:
+        """Return True if the shield is enabled for the selected seller tariff."""
+        return resolve_shield(self._entry.options, self._tariffs_data).enabled
+
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        """Return extra attributes."""
+        shield = resolve_shield(self._entry.options, self._tariffs_data)
+        return {
+            "available_for_tariff": shield.available,
+            "threshold_gr_kwh": shield.threshold_gr_kwh if shield.available else None,
+        }
+
+
+class TGEHourlyEnergyPriceBinarySensor(BinarySensorEntity):
+    """Binary sensor: energy price changes hourly with the TGE price.
+
+    On for a dynamic tariff without the shield transform. Off while the
+    transform is on (flat price) and for static tariffs.
+    """
+
+    def __init__(
+        self,
+        entry: ConfigEntry,
+        tariffs_data: dict,
+        shield_state: Optional[ShieldTransformState] = None,
+    ) -> None:
+        """Initialize binary sensor."""
+        self._entry = entry
+        self._tariffs_data = tariffs_data
+        self._shield_state = shield_state if shield_state is not None else ShieldTransformState()
+        self._attr_has_entity_name = True
+        self._attr_name = ENTITY_NAME_HOURLY_ENERGY_PRICE_PL
+        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_{SENSOR_HOURLY_ENERGY_PRICE}"
+        self._attr_icon = "mdi:chart-bell-curve"
+
+    async def async_added_to_hass(self) -> None:
+        """Re-render when the shield transform switch changes."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._shield_state.add_listener(self.async_write_ha_state))
+
+    @property
+    def is_on(self) -> bool:
+        """Return True if the energy price follows the hourly TGE price."""
+        opts = self._entry.options
+        tariff = find_seller_tariff(
+            self._tariffs_data, opts.get(CONF_DEALER), opts.get(CONF_DEALER_TARIFF)
+        )
+        if not tariff or not tariff.get("is_dynamic", False):
+            return False
+        shield = resolve_shield(opts, self._tariffs_data)
+        return not (shield.enabled and self._shield_state.active)
+
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        """Return extra attributes."""
+        shield = resolve_shield(self._entry.options, self._tariffs_data)
+        return {
+            "shield_transform_active": self._shield_state.active and shield.enabled,
         }
