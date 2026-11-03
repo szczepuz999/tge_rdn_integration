@@ -1,7 +1,7 @@
 """Constants for TGE RDN integration."""
 
 DOMAIN = "tge_rdn"
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 DEFAULT_NAME = "TGE RDN"
 
 # Price units

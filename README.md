@@ -2,7 +2,7 @@
 
 This project is a custom component for Home Assistant that integrates with the Polish energy exchange (TGE RDN) to provide real-time electricity prices. It scrapes the TGE website to fetch the data, calculates prices based on your dealer and distributor tariff, and exposes them as sensors in Home Assistant.
 
-**Version:** 2.2.0
+**Version:** 2.2.1
 
 ## Features
 
@@ -121,13 +121,13 @@ The threshold defaults come from `tariffs.json` (Pstryk 50 gr/kWh netto, Tauron 
 *   **Dependencies:** `requests`, `beautifulsoup4` (no heavy libraries like pandas).
 *   **Data Source:** Parses the HTML table directly from TGE.
 *   **Tariff Database:** `tariffs.json` — bundled JSON file with seller and distributor definitions (rates, zone schedules, fixed fees). All rates are netto (VAT applied at runtime).
-*   **Update Interval:**
-    *   00:05 – 01:00: Every 5 minutes (to catch late updates).
-    *   11:00 – 12:00: Every 15 minutes.
-    *   12:00 – 16:00: Every 10 minutes (to fetch tomorrow's prices ASAP).
-    *   Otherwise: Every 30 minutes.
+*   **Requests to TGE:** prices of a day are final once published, so a complete day is fetched once and then served from a cache (also persisted in `.storage/tge_rdn.<entry_id>`, so a restart does not need TGE). At midnight tomorrow's prices become today's without a request. Tomorrow's prices are polled from 12:00 until they appear. Calling `homeassistant.update_entity` only recomputes the state from the cache.
+*   **Rate limit and backoff:** at most one request round per 5 minutes; after a network error (timeout, HTTP error, page without the price table) the next attempt waits 5, 10, 20, 40, then 60 minutes. Cached prices are kept on errors. The `last_fetch`, `last_fetch_error`, `fetch_failures` and `next_fetch_allowed` attributes show the state.
 
 ## Recent Changes
+
+### v2.2.1
+*   **Fix:** a single TGE timeout no longer wipes today's prices. Complete days are cached (also on disk) and never re-fetched; requests to tge.pl are rate-limited with exponential backoff, so an automation retrying `update_entity` cannot get the IP blocked. The hour-boundary timer no longer leaks on options reload.
 
 ### v2.2.0
 *   **Tarcza (price shield):** New options step, shield threshold sensor, `shield_active` and `hourly_energy_price` binary sensors and a `shield_transform` switch for the EMS. Hourly attributes now include the price breakdown (`exchange_fee`, `price_energy_netto`, `shield_applied`, `distribution_zone`, `distribution_netto`); `price_tge` is always raw.

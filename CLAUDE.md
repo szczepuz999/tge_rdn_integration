@@ -11,11 +11,11 @@ A Home Assistant custom component (HACS) at `custom_components/tge_rdn/`. It scr
 No build step, linter config, or CI. Tests are plain `unittest` classes run with pytest:
 
 ```bash
-python -m pytest tests/test_resolve_zone.py tests/test_tariff_logic.py tests/test_binary_sensor.py tests/test_price_shield.py   # real unit tests
+python -m pytest tests/test_resolve_zone.py tests/test_tariff_logic.py tests/test_binary_sensor.py tests/test_price_shield.py tests/test_price_cache.py   # real unit tests
 python -m pytest tests/test_tariff_logic.py::TestTariffLogic::test_single_tariff_g11                  # single test
 ```
 
-- Only the four files above are real offline unit tests. They stub `homeassistant.*` through `sys.modules` before importing `custom_components.tge_rdn`, so Home Assistant does not need to be installed. Run them from the repo root. New tests must use the same mocking preamble.
+- Only the five files above are real offline unit tests. They stub `homeassistant.*` through `sys.modules` before importing `custom_components.tge_rdn`, so Home Assistant does not need to be installed. Run them from the repo root. New tests must use the same mocking preamble, except tests of pure modules (`test_price_cache.py` loads `price_cache.py` directly).
 - The other `tests/test_*.py` files (`test_simple`, `test_tge_scraping`, `test_v1.8.2_final`, …) are old standalone scripts. Many hit the live TGE site. Don't treat them as a regression suite. `tests/tge_page_sample.html` is a saved TGE page for offline parsing checks.
 - Many tests hard-code expected rates and totals taken from `tariffs.json`. When you change a rate in the JSON, update the matching test assertions in the same commit (recent commits do this). The suite is currently green.
 
@@ -33,7 +33,9 @@ python -m pytest tests/test_tariff_logic.py::TestTariffLogic::test_single_tariff
 **TGE scraping quirks** (`TGERDNDataUpdateCoordinator._parse_html_table_for_date`):
 - To get prices for date X, request `?dateShow=<X-1 as dd-mm-YYYY>`. The page shows the *next* day.
 - TGE hours run 1–24: hour `h` covers `(h-1):00–h:00`. So the current price uses `now.hour + 1`. DST days have 23 or 25 rows.
-- Scraping uses blocking `requests` + BeautifulSoup and must run in the executor. The update interval varies by time of day. An extra 5-minute timer forces a refresh at each hour boundary.
+- Scraping (`fetch_tge_day`) uses blocking `requests` + BeautifulSoup and must run in the executor. It raises `FetchError` on network-level failures (timeout, HTTP error, page without the table) and returns None only if the date is not on the page.
+
+**Request guard** (`price_cache.py`, pure, tested in `tests/test_price_cache.py`). Never bypass it: tge.pl blocks IPs that poll too often, and EMS clients may call `update_entity` in a loop. A complete day (≥23 hours) is final and never fetched again; at midnight `tomorrow` becomes `today`; failures keep cached prices. `FetchGuard` allows one attempt per 5 min and backs off 5→60 min after failures. Cache + backoff persist in `.storage/tge_rdn.<entry_id>`, so restarts need no request, and a failed first fetch must not raise `ConfigEntryNotReady`. A timer refreshes at each full hour (unregistered on unload).
 
 **Config.** The config flow (`config_flow.py`) has 3 steps: `user` (dealer, distributor, unit, VAT), then `tariffs` (dealer tariff, distributor tariff, auto-filled fees), then `shield` (only if the seller tariff has a `price_shield` block: enabled + threshold in gr/kWh netto). The options flow mirrors it, and changing options reloads the entry. Sensors read `entry.options`. `load_tariffs()` is duplicated in `sensor.py`, `config_flow.py`, and `binary_sensor.py`.
 
