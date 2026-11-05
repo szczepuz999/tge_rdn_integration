@@ -2,7 +2,7 @@
 
 This project is a custom component for Home Assistant that integrates with the Polish energy exchange (TGE RDN) to provide real-time electricity prices. It scrapes the TGE website to fetch the data, calculates prices based on your dealer and distributor tariff, and exposes them as sensors in Home Assistant.
 
-**Version:** 2.2.1
+**Version:** 2.3.0
 
 ## Features
 
@@ -78,6 +78,9 @@ After installation, configure the integration via the UI:
 | `sensor.tge_rdn_current_price` | Aktualna cena | Total cost for the current hour |
 | `sensor.tge_rdn_next_hour_price` | Cena w następnej godzinie | Total cost for the next hour |
 | `sensor.tge_rdn_daily_average` | Średnia dzienna | Average total price for today |
+| `sensor.tge_rdn_current_distribution_price` | Aktualna cena dystrybucji brutto | Distribution price for the current hour, gross (never affected by the shield) |
+| `sensor.tge_rdn_current_energy_price` | Aktualna cena energii brutto | Energy price actually charged now, gross (flat during the shield transform) |
+| `sensor.tge_rdn_current_energy_price_market` | Aktualna cena energii rynkowa brutto | Energy price from the TGE price + seller margin, gross, **always raw** (ignores the shield) |
 | `sensor.tge_rdn_fixed_transmission_fee` | Stała opłata przesyłowa | Fixed monthly transmission fee (PLN, gross) |
 | `sensor.tge_rdn_transitional_fee` | Opłata przejściowa | Transitional fee (PLN, gross) |
 | `sensor.tge_rdn_subscription_fee` | Opłata abonamentowa | Subscription fee (PLN, gross) |
@@ -89,6 +92,7 @@ Shield entities (see below):
 | Entity | Polish name | Description |
 |---|---|---|
 | `sensor.tge_rdn_shield_threshold` | Próg tarczy | Shield threshold, netto PLN/MWh. Unavailable when the shield is disabled |
+| `sensor.tge_rdn_shield_energy_price` | Cena energii tarczy brutto | Flat energy price during the shield transform, gross (threshold + margin if not in the shield base). Unavailable when the shield is disabled |
 | `binary_sensor.tge_rdn_shield_active` | Tarcza aktywna | On when the shield is part of your contract (enabled in options) |
 | `binary_sensor.tge_rdn_hourly_energy_price` | Godzinowa cena energii | On when the energy price follows the hourly TGE price (dynamic tariff, no shield transform) |
 | `switch.tge_rdn_shield_transform` | Transformacja cen przez tarczę | On while prices are transformed by the shield. Controlled by the EMS |
@@ -113,6 +117,17 @@ While the switch is on (and the shield is enabled in options), for the current c
 
 New hourly attributes in `prices_today_gross` / `prices_tomorrow_gross` (all netto values in PLN/MWh, not rounded): `exchange_fee`, `price_energy_netto`, `shield_applied`, `distribution_zone`, `distribution_netto`. `price_gross_pln_mwh = (price_energy_netto + distribution_netto) * (1 + vat_rate)`. Entity-level attributes: `vat_rate`, `shield_enabled`, `shield_threshold_netto_pln_mwh`, `shield_includes_exchange_fee`, `shield_transform_active`.
 
+### Two cost counters (EMS)
+
+While the switch is on, `price_energy_netto` is flat, so a single cost counter would be provisional: if cheap hours later pull the monthly average below the threshold, the seller bills the month at market prices and the earlier flat-priced hours were over-counted. To keep the true cost known at any time, let the EMS run **two counters in parallel for the whole month, regardless of the switch**:
+
+*   **market counter:** kWh × `current_energy_price_market` (the raw price);
+*   **shield counter:** kWh × `shield_energy_price` (the flat price).
+
+The cost the seller will bill for the period is the **lower of the two**: if the consumption-weighted average is above the threshold the whole month is billed at the shield price, otherwise at market prices. "Market counter > shield counter" is exactly the "average above the threshold" condition the EMS uses to switch the transformation on, so one comparison drives the switch and the cost forecast. This assumes a constant threshold and a billing period equal to the calendar month. The distribution cost is counted separately with `current_distribution_price`; `energy + distribution` always equals `current_price`. The integration only provides the prices; it does not know your consumption and does not count anything (see ADR 0001).
+
+New hourly attributes: `price_energy_market_netto` and `price_energy_shield_netto` (netto PLN/MWh; the latter is `null` when the shield is disabled or the tariff is static).
+
 The threshold defaults come from `tariffs.json` (Pstryk 50 gr/kWh netto, Tauron 55 gr/kWh netto) and can be overridden in the options. Existing Pstryk installations get the shield enabled (with the switch off) after upgrading.
 
 ## Technical Details
@@ -125,6 +140,9 @@ The threshold defaults come from `tariffs.json` (Pstryk 50 gr/kWh netto, Tauron 
 *   **Rate limit and backoff:** at most one request round per 5 minutes; after a network error (timeout, HTTP error, page without the price table) the next attempt waits 5, 10, 20, 40, then 60 minutes. Cached prices are kept on errors. The `last_fetch`, `last_fetch_error`, `fetch_failures` and `next_fetch_allowed` attributes show the state.
 
 ## Recent Changes
+
+### v2.3.0
+*   **Component price sensors:** gross `current_distribution_price`, `current_energy_price` and `current_energy_price_market` (always raw), plus `shield_energy_price` (flat shield price, when the shield is enabled). They are the inputs for tracking real costs and for the two EMS cost counters (market vs shield). New hourly attributes `price_energy_market_netto` and `price_energy_shield_netto`. Existing entities are unchanged.
 
 ### v2.2.1
 *   **Fix:** a single TGE timeout no longer wipes today's prices. Complete days are cached (also on disk) and never re-fetched; requests to tge.pl are rate-limited with exponential backoff, so an automation retrying `update_entity` cannot get the IP blocked. The hour-boundary timer no longer leaks on options reload.

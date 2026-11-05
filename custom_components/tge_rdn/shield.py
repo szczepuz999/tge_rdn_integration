@@ -145,11 +145,23 @@ def energy_price_netto(
     cheaper than the threshold - never min()), see the ADR.
     """
     if applied:
-        if config.includes_exchange_fee:
-            return config.threshold_pln_mwh
-        return config.threshold_pln_mwh + exchange_fee
+        return shield_price_netto(exchange_fee, config)
+    return market_price_netto(tge_price, exchange_fee, negative_allowed)
+
+
+def market_price_netto(
+    tge_price: float, exchange_fee: float, negative_allowed: bool
+) -> float:
+    """Market energy price netto (PLN/MWh): TGE price + seller margin, never shielded."""
     base = tge_price if negative_allowed else max(0, tge_price)
     return base + exchange_fee
+
+
+def shield_price_netto(exchange_fee: float, config: ShieldConfig) -> float:
+    """Flat energy price netto (PLN/MWh) charged during the shield transform."""
+    if config.includes_exchange_fee:
+        return config.threshold_pln_mwh
+    return config.threshold_pln_mwh + exchange_fee
 
 
 class ShieldTransformState:

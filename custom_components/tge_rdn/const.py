@@ -1,7 +1,7 @@
 """Constants for TGE RDN integration."""
 
 DOMAIN = "tge_rdn"
-VERSION = "2.2.1"
+VERSION = "2.3.0"
 DEFAULT_NAME = "TGE RDN"
 
 # Price units
@@ -41,6 +41,7 @@ SENSOR_HOURLY_ENERGY_PRICE = "hourly_energy_price"
 
 # Sensor / switch keys for the price shield
 SENSOR_SHIELD_THRESHOLD = "shield_threshold"
+SENSOR_SHIELD_ENERGY_PRICE = "shield_energy_price"
 SWITCH_SHIELD_TRANSFORM = "shield_transform"
 
 DEFAULT_EXCHANGE_FEE = 2.0

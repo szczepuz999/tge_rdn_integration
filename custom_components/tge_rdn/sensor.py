@@ -70,13 +70,16 @@ from .const import (
     UPDATE_INTERVAL_NEXT_DAY,
     UPDATE_INTERVAL_FREQUENT,
     SENSOR_SHIELD_THRESHOLD,
+    SENSOR_SHIELD_ENERGY_PRICE,
 )
 from .price_cache import FetchError, PriceCache
 from .shield import (
     ShieldTransformState,
     energy_price_netto,
+    market_price_netto,
     resolve_shield,
     shield_applies,
+    shield_price_netto,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -221,6 +224,9 @@ async def async_setup_entry(
         TGERDNSensor(coordinator, entry, "current_price", tariffs_data, shield_state),
         TGERDNSensor(coordinator, entry, "next_hour_price", tariffs_data, shield_state),
         TGERDNSensor(coordinator, entry, "daily_average", tariffs_data, shield_state),
+        TGERDNSensor(coordinator, entry, "current_distribution_price", tariffs_data, shield_state),
+        TGERDNSensor(coordinator, entry, "current_energy_price", tariffs_data, shield_state),
+        TGERDNSensor(coordinator, entry, "current_energy_price_market", tariffs_data, shield_state),
     ]
 
     # Fixed monthly fees
@@ -243,6 +249,12 @@ async def async_setup_entry(
     registry = er.async_get(hass)
     if shield.enabled or registry.async_get_entity_id("sensor", DOMAIN, threshold_uid):
         entities.append(TGEShieldThresholdSensor(entry, tariffs_data))
+    # Flat shield energy price (input for the EMS "shield" cost counter): same rule.
+    shield_price_uid = f"{DOMAIN}_{entry.entry_id}_{SENSOR_SHIELD_ENERGY_PRICE}"
+    if shield.enabled or registry.async_get_entity_id("sensor", DOMAIN, shield_price_uid):
+        entities.append(
+            TGERDNSensor(coordinator, entry, SENSOR_SHIELD_ENERGY_PRICE, tariffs_data, shield_state)
+        )
 
     async_add_entities(entities, True)
     # Recompute prices exactly at each hour boundary. This normally makes no
@@ -504,10 +516,26 @@ ENTITY_NAMES_PL = {
     "subscription_fee": "Opłata abonamentowa",
     "capacity_fee": "Opłata mocowa",
     "trade_fee": "Opłata handlowa",
+    "current_distribution_price": "Aktualna cena dystrybucji brutto",
+    "current_energy_price": "Aktualna cena energii brutto",
+    "current_energy_price_market": "Aktualna cena energii rynkowa brutto",
+    "shield_energy_price": "Cena energii tarczy brutto",
     "shield_threshold": "Próg tarczy",
     "shield_active": "Tarcza aktywna",
     "hourly_energy_price": "Godzinowa cena energii",
     "shield_transform": "Transformacja cen przez tarczę",
+}
+
+
+# Component price sensors: sensor type -> key in _price_breakdown (all netto, VAT added on top).
+# Distribution never depends on the shield; "market" is always the raw TGE-based price;
+# the shield price is the flat price charged during the transform. EMS multiplies these
+# by kWh in two parallel counters (see ADR 0001, "Two cost counters").
+COMPONENT_PRICE_KEYS = {
+    "current_distribution_price": "distribution_netto",
+    "current_energy_price": "price_energy_netto",
+    "current_energy_price_market": "price_energy_market_netto",
+    SENSOR_SHIELD_ENERGY_PRICE: "price_energy_shield_netto",
 }
 
 
@@ -709,7 +737,9 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Return if available."""
+        """Return if available (the shield price only while the shield is enabled)."""
+        if self._sensor_type == SENSOR_SHIELD_ENERGY_PRICE and not self._shield.enabled:
+            return False
         return REQUIRED_LIBRARIES_AVAILABLE and super().available
 
     @property
@@ -759,7 +789,13 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
         if seller_price is not None:
             # static seller tariff: zone price, no shield
             energy = seller_price + self._fee
+            market = energy
+            shield_price = None
         else:
+            market = market_price_netto(tge_price, self._fee, self._negative_prices_allowed)
+            shield_price = (
+                shield_price_netto(self._fee, self._shield) if self._shield.enabled else None
+            )
             applied = shield_applies(
                 self._shield, self._shield_state.active, when, self._now()
             )
@@ -769,6 +805,8 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
         return {
             "exchange_fee": self._fee,
             "price_energy_netto": energy,
+            "price_energy_market_netto": market,
+            "price_energy_shield_netto": shield_price,
             "shield_applied": applied,
             "distribution_zone": zone_name,
             "distribution_netto": dist_rate,
@@ -789,6 +827,8 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             "price_tge": h["price"],
             "exchange_fee": b["exchange_fee"],
             "price_energy_netto": b["price_energy_netto"],
+            "price_energy_market_netto": b["price_energy_market_netto"],
+            "price_energy_shield_netto": b["price_energy_shield_netto"],
             "shield_applied": b["shield_applied"],
             "distribution_zone": b["distribution_zone"],
             "distribution_netto": b["distribution_netto"],
@@ -832,6 +872,20 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
                 if x["hour"] == h:
                     total = self._compute_total(x["price"], n)
                     return self._apply_unit(total)
+            return None
+
+        elif self._sensor_type in COMPONENT_PRICE_KEYS:
+            td = d.get("today")
+            if not td or not td.get("hourly_data"):
+                return None
+            h = n.hour + 1
+            for x in td["hourly_data"]:
+                if x["hour"] == h:
+                    b = self._price_breakdown(x["price"], n)
+                    netto = b[COMPONENT_PRICE_KEYS[self._sensor_type]]
+                    if netto is None:
+                        return None
+                    return self._apply_unit(netto * (1 + self._vat))
             return None
 
         elif self._sensor_type == "next_hour_price":

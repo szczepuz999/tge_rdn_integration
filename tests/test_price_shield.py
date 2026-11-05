@@ -318,6 +318,7 @@ class TestSensorPricing(unittest.TestCase):
         self.assertEqual(
             list(rows[0].keys()),
             ["hour", "time", "price_tge", "exchange_fee", "price_energy_netto",
+             "price_energy_market_netto", "price_energy_shield_netto",
              "shield_applied", "distribution_zone", "distribution_netto",
              "price_gross_pln_mwh", "price_gross"],
         )
@@ -345,6 +346,113 @@ class TestSensorPricing(unittest.TestCase):
         attrs = sensor.extra_state_attributes
         self.assertFalse(attrs["shield_transform_active"])
         self.assertIsNone(attrs["shield_threshold_netto_pln_mwh"])
+
+
+def hour_data(price, now=NOW):
+    """Coordinator data with a single price valid for the current hour."""
+    return {
+        "today": {
+            "date": now.date().isoformat(), "total_hours": 1, "average_price": 1.0,
+            "hourly_data": [{"hour": now.hour + 1, "time": now.isoformat(), "price": price}],
+        },
+        "last_update": now,
+    }
+
+
+class TestComponentPriceSensors(unittest.TestCase):
+    """Gross component prices: inputs for the two EMS cost counters (market vs shield)."""
+
+    VAT = 1.23
+
+    def sensor(self, sensor_type, tge=300.0, active=False, options=None):
+        opts = options or make_options(**{CONF_UNIT: UNIT_PLN_MWH})
+        s, _ = make_sensor(opts, active=active, data=hour_data(tge), sensor_type=sensor_type)
+        return s
+
+    def test_market_price_ignores_transform(self):
+        for active in (False, True):
+            s = self.sensor("current_energy_price_market", active=active)
+            self.assertAlmostEqual(s.state, (300 + 80) * self.VAT, places=4)
+
+    def test_market_price_allows_negative_tge_for_pstryk(self):
+        # Pstryk allows negative prices: market = TGE + fee, no clamp
+        s = self.sensor("current_energy_price_market", tge=-50.0)
+        self.assertAlmostEqual(s.state, (-50 + 80) * self.VAT, places=4)
+
+    def test_shield_price_is_flat_and_independent_of_tge_and_switch(self):
+        for active in (False, True):
+            for tge in (900.0, -50.0, 300.0):
+                s = self.sensor("shield_energy_price", tge=tge, active=active)
+                self.assertAlmostEqual(s.state, (500 + 80) * self.VAT, places=4)
+
+    def test_energy_price_follows_transform(self):
+        self.assertAlmostEqual(
+            self.sensor("current_energy_price", active=False).state, 380 * self.VAT, places=4)
+        self.assertAlmostEqual(
+            self.sensor("current_energy_price", active=True).state, 580 * self.VAT, places=4)
+
+    def test_energy_equals_market_or_shield_depending_on_switch(self):
+        off = self.sensor("current_energy_price", active=False).state
+        on = self.sensor("current_energy_price", active=True).state
+        self.assertEqual(off, self.sensor("current_energy_price_market").state)
+        self.assertEqual(on, self.sensor("shield_energy_price").state)
+
+    def test_distribution_independent_of_shield(self):
+        for active in (False, True):
+            s = self.sensor("current_distribution_price", active=active)
+            self.assertAlmostEqual(s.state, DIST_G11 * self.VAT, places=4)
+
+    def test_energy_plus_distribution_equals_current_price(self):
+        for active in (False, True):
+            total = self.sensor("current_price", active=active).state
+            parts = (
+                self.sensor("current_energy_price", active=active).state
+                + self.sensor("current_distribution_price", active=active).state
+            )
+            self.assertAlmostEqual(total, parts, places=4)
+
+    def test_shield_price_includes_exchange_fee_flag(self):
+        import copy
+        tariffs = copy.deepcopy(real_tariffs())
+        find_seller_tariff(tariffs, "Pstryk", "Dynamic")["price_shield"]["includes_exchange_fee"] = True
+        s, _ = make_sensor(make_options(**{CONF_UNIT: UNIT_PLN_MWH}), tariffs_data=tariffs,
+                           data=hour_data(300.0), sensor_type="shield_energy_price")
+        self.assertAlmostEqual(s.state, 500 * self.VAT, places=4)
+
+    def test_shield_price_unavailable_when_shield_disabled(self):
+        opts = make_options(**{CONF_UNIT: UNIT_PLN_MWH, CONF_SHIELD_ENABLED: False})
+        s = self.sensor("shield_energy_price", options=opts)
+        self.assertFalse(s.available)
+        self.assertIsNone(s.state)  # never a fake 0
+
+    def test_static_seller_has_no_shield_price_and_market_equals_energy(self):
+        opts = make_options(PGE_STATIC, **{CONF_UNIT: UNIT_PLN_MWH, CONF_SHIELD_ENABLED: True})
+        shield = self.sensor("shield_energy_price", options=opts)
+        self.assertIsNone(shield.state)
+        market = self.sensor("current_energy_price_market", options=opts)
+        energy = self.sensor("current_energy_price", options=opts)
+        self.assertAlmostEqual(market.state, 504.07 * self.VAT, places=4)
+        self.assertEqual(market.state, energy.state)
+
+    def test_unit_conversion(self):
+        opts = make_options(**{CONF_UNIT: UNIT_PLN_KWH})
+        s = self.sensor("current_energy_price_market", options=opts)
+        self.assertAlmostEqual(s.state, (300 + 80) * self.VAT / 1000, places=6)
+
+    def test_hourly_attributes_expose_market_and_shield_netto(self):
+        s = self.sensor("current_price", active=True)
+        row = s.extra_state_attributes["prices_today_gross"][0]
+        self.assertEqual(row["price_energy_netto"], 580)
+        self.assertEqual(row["price_energy_market_netto"], 380)
+        self.assertEqual(row["price_energy_shield_netto"], 580)
+
+    def test_pure_helpers(self):
+        from custom_components.tge_rdn.shield import market_price_netto, shield_price_netto
+        cfg = resolve_shield(dict(PSTRYK), real_tariffs())
+        self.assertEqual(market_price_netto(-50, 80, True), 30)
+        self.assertEqual(market_price_netto(-50, 80, False), 80)
+        self.assertEqual(shield_price_netto(80, cfg), 580)
+        self.assertEqual(shield_price_netto(80, ShieldConfig(True, True, 50, True, 0.0)), 500)
 
 
 class TestFeesAndThreshold(unittest.TestCase):

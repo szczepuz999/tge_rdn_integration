@@ -52,6 +52,18 @@ _Avoid_: tarcza aktywna (to oznacza, że klient ma tarczę w umowie, nie że ju�
 Cena netto energii za godzinę, którą faktycznie płaci odbiorca u sprzedawcy, bez dystrybucji i VAT. W taryfie dynamicznej jest to cena TGE plus marża sprzedawcy, a podczas transformacji cen przez tarczę próg tarczy (plus marża, jeśli nie wchodzi do bazy tarczy).
 _Avoid_: cena TGE (cena TGE jest tylko składnikiem ceny energii)
 
+**Cena energii rynkowa**:
+Cena energii netto, jaka obowiązywałaby bez tarczy: cena TGE plus marża sprzedawcy. Zawsze surowa, niezależna od stanu transformacji; służy EMS do prowadzenia licznika rynkowego.
+_Avoid_: cena TGE (nie zawiera marży), cena energii (to cena faktycznie naliczana, po transformacji płaska)
+
+**Cena tarczy**:
+Płaska cena energii netto naliczana podczas transformacji: próg tarczy (plus marża, jeśli nie wchodzi do bazy tarczy). Niezależna od ceny TGE i od stanu przełącznika; służy EMS do prowadzenia licznika tarczy.
+_Avoid_: próg tarczy (to baza ceny tarczy, bez marży i VAT)
+
+**Licznik rynkowy** i **licznik tarczy**:
+Dwa równoległe liczniki kosztu energii w EMS, prowadzone przez cały okres rozliczeniowy niezależnie od przełącznika: kWh × cena energii rynkowa oraz kWh × cena tarczy. Rzeczywisty koszt okresu to mniejszy z nich. Prowadzi je EMS, nie integracja.
+_Avoid_: koszt bieżący (przy transformacji jest tymczasowy)
+
 **Godzinowa cena energii**:
 Stan, w którym cena energii zmienia się z godziny na godzinę wraz z ceną TGE: taryfa dynamiczna bez transformacji cen przez tarczę. Odrębny od typu umowy.
 _Avoid_: taryfa dynamiczna (to typ umowy, który nie zmienia się w trakcie miesiąca)
