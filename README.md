@@ -2,7 +2,7 @@
 
 This project is a custom component for Home Assistant that integrates with the Polish energy exchange (TGE RDN) to provide real-time electricity prices. It scrapes the TGE website to fetch the data, calculates prices based on your dealer and distributor tariff, and exposes them as sensors in Home Assistant.
 
-**Version:** 2.4.0
+**Version:** 2.4.1
 
 ## Features
 
@@ -101,11 +101,16 @@ The existing `binary_sensor.tge_rdn_is_dynamic_tariff` (Taryfa dynamiczna) still
 
 All price sensors expose `prices_today_gross` and `prices_tomorrow_gross` attributes containing hourly breakdowns, as well as `is_working_day`, `price_source`, `dst_support`, and `last_update`.
 
-### Flat weekend pricing (EMS)
+### Flat daily pricing (EMS)
 
-`sensor.tge_rdn_current_price` exposes a boolean `weekend_flat_price`. It is `true` when the selected distribution tariff has a `weekend_low_zone` in the [tariff catalog](./custom_components/tge_rdn/tariffs.json) and the selected static seller tariff charges its lowest energy price in that zone. The catalog marks `G12w` (PGE and Tauron), `G12e` (PGE), and `G13` (Tauron). Dynamic tariffs do not qualify, even while the shield transform is on.
+`sensor.tge_rdn_current_price` exposes two independent boolean attributes for the current local calendar day:
 
-The flag describes the configured tariffs, not the current day. The EMS can skip searching for the cheapest hour only within Saturday and Sunday in local time. Do not use `is_working_day` as the weekend check: it is also false on public holidays. If `weekend_flat_price` is false or absent, keep normal scheduling.
+*   **`distribution_flat_price`:** The distribution rate is the same for every hour of the day. This follows the configured tariff schedule, including weekends and Polish public holidays. Standard `G12` still varies by hour on days off.
+*   **`buying_flat_price`:** The seller's billed energy price, excluding distribution, is fixed for the whole day. This is `true` if the static energy rates do not vary or the shield transform applies. A dynamic tariff without the transform yields `false`.
+
+For example, with Pstryk Dynamic and Tauron G13 on Christmas Day, distribution is flat regardless of the switch, while energy becomes flat only when the shield transform is on. The EMS can skip searching for the cheapest hour by total cost **within today** when both attributes are `true`. This does not imply that prices tomorrow are the same.
+
+The legacy `weekend_flat_price` is unchanged: it describes a combination of static seller rates and a `weekend_low_zone` in the [tariff catalog](./custom_components/tge_rdn/tariffs.json), not today's rates or the shield state.
 
 ## Tarcza (price shield)
 
@@ -146,6 +151,9 @@ The threshold defaults come from `tariffs.json` (Pstryk 50 gr/kWh netto, Tauron 
 *   **Rate limit and backoff:** at most one request round per 5 minutes; after a network error (timeout, HTTP error, page without the price table) the next attempt waits 5, 10, 20, 40, then 60 minutes. Cached prices are kept on errors. The `last_fetch`, `last_fetch_error`, `fetch_failures` and `next_fetch_allowed` attributes show the state.
 
 ## Recent Changes
+
+### v2.4.1
+*   **Daily flat-price flags:** `sensor.tge_rdn_current_price` now exposes `distribution_flat_price` and `buying_flat_price` separately. They follow the day's tariff schedule, including Polish public holidays, and the energy flag reflects the shield transform. `weekend_flat_price` is unchanged.
 
 ### v2.4.0
 *   **Flat weekend pricing:** `sensor.tge_rdn_current_price` now exposes `weekend_flat_price` for the EMS when energy and distribution are both at their lowest fixed rates throughout Saturday and Sunday.

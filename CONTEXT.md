@@ -34,6 +34,13 @@ _Avoid_: cena giełdowa brutto, price (bez kwalifikatora)
 Cechuje parę taryf, w której przez całą sobotę i niedzielę obowiązuje jedna najtańsza stawka dystrybucji i jedna najtańsza, stała cena energii.
 _Avoid_: płaska taryfa (nie odróżnia strefy weekendowej od jednej stawki przez cały tydzień)
 
+**Płaska stawka dystrybucji**:
+Jedna stawka dystrybucji za kWh obowiązująca we wszystkich godzinach danej doby, niezależnie od ceny energii u sprzedawcy.
+
+**Płaska cena zakupu energii**:
+Jedna cena energii u sprzedawcy obowiązująca we wszystkich godzinach danej doby, bez dystrybucji. Może wynikać z taryfy statycznej lub z transformacji cen przez tarczę.
+_Avoid_: płaska cena łączna (nie oznacza stałej stawki dystrybucji)
+
 ### Tarcza
 
 **Tarcza**:

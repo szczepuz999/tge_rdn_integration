@@ -798,6 +798,20 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
         zone_name, dist_rate = resolve_zone(self._zones, local, holiday)
         return zone_name, dist_rate, self._seller_price_for_zone(zone_name)
 
+    def _daily_flat_prices(self, now: datetime) -> tuple[bool, bool]:
+        """Return whether distribution and billed energy are flat for the local day."""
+        dist_rates: set[float] = set()
+        seller_prices: set[Optional[float]] = set()
+        for hour in range(24):
+            _, dist_rate, seller_price = self._resolve(now.replace(hour=hour))
+            dist_rates.add(dist_rate)
+            seller_prices.add(seller_price)
+
+        buying_flat = shield_applies(self._shield, self._shield_state.active, now, now) or (
+            len(seller_prices) == 1 and None not in seller_prices
+        )
+        return len(dist_rates) == 1, buying_flat
+
     def _price_breakdown(self, tge_price: float, when) -> Dict[str, Any]:
         """Break the price for one hour down into its netto components (PLN/MWh).
 
@@ -968,6 +982,9 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
         }
         if self._sensor_type == "current_price":
             attrs["weekend_flat_price"] = self._weekend_flat_price
+            distribution_flat, buying_flat = self._daily_flat_prices(self._now())
+            attrs["distribution_flat_price"] = distribution_flat
+            attrs["buying_flat_price"] = buying_flat
 
         if data.get("today"):
             today = data["today"]

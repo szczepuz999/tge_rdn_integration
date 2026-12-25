@@ -167,6 +167,29 @@ class TestTariffLogic(unittest.TestCase):
         sensor = TGERDNSensor(self.coord, entry, "current_price", data)
         self.assertIs(sensor.extra_state_attributes["weekend_flat_price"], False)
 
+    def test_daily_flat_price_attributes_follow_tariff_schedule(self) -> None:
+        self.coord.data = {"today": None, "tomorrow": None}
+        cases = (
+            ("G12w", "G12w", datetime(2026, 12, 23, 12), (False, False)),
+            ("G12w", "G12w", datetime(2026, 12, 25, 12), (True, True)),
+            ("G12w", "G12w", datetime(2026, 12, 27, 12), (True, True)),
+            ("G12", "G12", datetime(2026, 12, 25, 12), (False, False)),
+            ("G12", "G12", datetime(2026, 12, 27, 12), (False, False)),
+            ("G11", "G12", datetime(2026, 12, 25, 12), (False, True)),
+        )
+        for seller_tariff, dist_tariff, now, expected in cases:
+            with self.subTest(seller_tariff=seller_tariff, dist_tariff=dist_tariff, now=now):
+                entry = MockEntry({
+                    CONF_DEALER: "PGE Obrót",
+                    CONF_DEALER_TARIFF: seller_tariff,
+                    CONF_DISTRIBUTOR: "PGE Dystrybucja",
+                    CONF_DIST_TARIFF: dist_tariff,
+                })
+                sensor = TGERDNSensor(self.coord, entry, "current_price")
+                sensor._now = lambda: now
+                attrs = sensor.extra_state_attributes
+                self.assertEqual((attrs["distribution_flat_price"], attrs["buying_flat_price"]), expected)
+
     def test_pge_static_seller_prices_are_loaded_as_netto(self):
         """Test that PGE fixed seller tariffs expose netto seller prices from tariffs.json."""
         options = {

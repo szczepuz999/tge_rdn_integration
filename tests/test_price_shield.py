@@ -268,10 +268,35 @@ class TestSensorPricing(unittest.TestCase):
         self.assertEqual(sensor._price_breakdown(300, NOW)["price_energy_netto"], 500)
 
     def test_shield_disabled_in_options(self):
-        sensor, _ = make_sensor(make_options(**{CONF_SHIELD_ENABLED: False}), active=True)
+        sensor, _ = make_sensor(
+            make_options(**{CONF_SHIELD_ENABLED: False}), active=True, data={"today": None}
+        )
         b = sensor._price_breakdown(300, NOW)
         self.assertEqual(b["price_energy_netto"], 380)
         self.assertFalse(b["shield_applied"])
+        self.assertIs(sensor.extra_state_attributes["buying_flat_price"], False)
+
+    def test_daily_flat_price_attributes_follow_g13_and_shield(self) -> None:
+        options = make_options(**{
+            CONF_DISTRIBUTOR: "Tauron Dystrybucja",
+            CONF_DIST_TARIFF: "G13",
+        })
+        sensor, state = make_sensor(
+            options, now=datetime(2026, 12, 25, 19, 43), data={"today": None}
+        )
+        attrs = sensor.extra_state_attributes
+        self.assertIs(attrs["distribution_flat_price"], True)
+        self.assertIs(attrs["buying_flat_price"], False)
+
+        state.set_active(True)
+        attrs = sensor.extra_state_attributes
+        self.assertIs(attrs["distribution_flat_price"], True)
+        self.assertIs(attrs["buying_flat_price"], True)
+
+        sensor._now = lambda: datetime(2026, 12, 28, 0, 0)
+        attrs = sensor.extra_state_attributes
+        self.assertIs(attrs["distribution_flat_price"], False)
+        self.assertIs(attrs["buying_flat_price"], True)
 
     def test_month_boundary(self):
         now = datetime(2026, 10, 31, 15, 0)
