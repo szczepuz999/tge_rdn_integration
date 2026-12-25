@@ -710,6 +710,7 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
 
         # Load distribution zone schedule from tariffs.json
         self._zones = None
+        weekend_low_zone = None
         dist_name = opts.get(CONF_DISTRIBUTOR)
         dist_tariff_name = opts.get(CONF_DIST_TARIFF)
         if dist_name and dist_tariff_name:
@@ -718,8 +719,26 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
                     for t in d.get("tariffs", []):
                         if t["name"] == dist_tariff_name:
                             self._zones = t.get("zones")
+                            weekend_low_zone = t.get("weekend_low_zone")
                             break
                     break
+
+        self._weekend_flat_price = False
+        if weekend_low_zone is not None:
+            if (
+                not isinstance(weekend_low_zone, str)
+                or not self._zones
+                or weekend_low_zone not in self._zones
+            ):
+                _LOGGER.warning(
+                    "❌ Invalid weekend_low_zone %r for %s / %s",
+                    weekend_low_zone, dist_name, dist_tariff_name,
+                )
+            else:
+                price = self._seller_price_for_zone(weekend_low_zone)
+                self._weekend_flat_price = (
+                    price is not None and price == min(self._seller_prices.values())
+                )
 
         # Fallback for legacy configs without zones in JSON
         if not self._zones:
@@ -762,6 +781,13 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             _LOGGER.error(f"Error: {err}")
             return None
 
+    def _seller_price_for_zone(self, zone_name: str) -> Optional[float]:
+        """Return the static energy price for the zone, if configured."""
+        if self._is_dynamic:
+            return None
+        price = self._seller_prices.get(zone_name)
+        return self._seller_prices.get("all") if price is None else price
+
     def _resolve(self, when) -> tuple:
         """Resolve (zone_name, dist_rate, energy_price_netto) for given time."""
         try:
@@ -770,13 +796,7 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             local = when
         holiday = is_polish_holiday(local.date())
         zone_name, dist_rate = resolve_zone(self._zones, local, holiday)
-        if self._is_dynamic or not self._seller_prices:
-            energy_price = None  # caller must use TGE price
-        else:
-            energy_price = self._seller_prices.get(zone_name)
-            if energy_price is None:
-                energy_price = self._seller_prices.get("all")
-        return zone_name, dist_rate, energy_price
+        return zone_name, dist_rate, self._seller_price_for_zone(zone_name)
 
     def _price_breakdown(self, tge_price: float, when) -> Dict[str, Any]:
         """Break the price for one hour down into its netto components (PLN/MWh).
@@ -946,6 +966,8 @@ class TGERDNSensor(CoordinatorEntity, SensorEntity):
             "shield_includes_exchange_fee": self._shield.includes_exchange_fee,
             "shield_transform_active": self._shield_state.active and self._shield.enabled,
         }
+        if self._sensor_type == "current_price":
+            attrs["weekend_flat_price"] = self._weekend_flat_price
 
         if data.get("today"):
             today = data["today"]

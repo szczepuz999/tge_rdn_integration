@@ -63,6 +63,29 @@ def get_dist_zones(data, distributor_name, tariff_name):
     raise ValueError(f"Tariff {tariff_name} not found for {distributor_name}")
 
 
+class TestWeekendLowZone(unittest.TestCase):
+    def test_weekend_low_zone_matches_cheapest_zone_all_weekend(self) -> None:
+        """A declared weekend zone resolves to the lowest rate at every weekend hour."""
+        for distributor in load_test_tariffs()["distributors"]:
+            for tariff in distributor["tariffs"]:
+                if "weekend_low_zone" not in tariff:
+                    continue
+                with self.subTest(distributor=distributor["name"], tariff=tariff["name"]):
+                    zones = tariff["zones"]
+                    lowest_rate = min(zone["rate"] for zone in zones.values())
+                    for month in range(1, 13):
+                        first = date(2026, month, 1)
+                        saturday = first + timedelta(days=(5 - first.weekday()) % 7)
+                        for day in (saturday, saturday + timedelta(days=1)):
+                            for hour in range(24):
+                                when = dt(day.year, day.month, day.day, hour)
+                                self.assertEqual(
+                                    resolve_zone(zones, when, is_polish_holiday(day)),
+                                    (tariff["weekend_low_zone"], lowest_rate),
+                                    when.isoformat(),
+                                )
+
+
 class TestPolishHolidays(unittest.TestCase):
     """Test is_polish_holiday() function."""
 

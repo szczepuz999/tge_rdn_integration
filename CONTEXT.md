@@ -30,6 +30,10 @@ _Avoid_: marża, opłata za obsługę
 Godzinowa cena netto energii z TGE RDN (Fixing I), w PLN/MWh, przed jakimikolwiek opłatami, podatkami i tarczą.
 _Avoid_: cena giełdowa brutto, price (bez kwalifikatora)
 
+**Płaska cena weekendowa**:
+Cechuje parę taryf, w której przez całą sobotę i niedzielę obowiązuje jedna najtańsza stawka dystrybucji i jedna najtańsza, stała cena energii.
+_Avoid_: płaska taryfa (nie odróżnia strefy weekendowej od jednej stawki przez cały tydzień)
+
 ### Tarcza
 
 **Tarcza**:

@@ -78,4 +78,5 @@ While the transform switch (controlled only by the EMS) is on, the energy price 
 ## Distributor zones
 - `zones` maps `zone_name -> {rate, schedule[]}`. The resolver walks zones in JSON order and the first matching rule wins, so rule order across zones matters.
 - A rule matches `hours` (0-23), `days` (`all|workdays|weekends|holidays`) and `season` (`summer` = Apr-Sep, `winter` = Oct-Mar) or `months`. If no rule matches, the zone with `{"default": true}` is used.
+- `weekend_low_zone` is optional. Set it to the name of the cheapest zone only if that zone resolves for every hour of Saturday and Sunday year-round. It describes the schedule; it does not change zone resolution and does not imply flat pricing on weekday holidays.
 - `fixed_fees` holds the monthly fees exposed by the fixed-fee sensors.

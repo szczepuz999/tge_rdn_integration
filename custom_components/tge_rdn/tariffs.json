@@ -107,6 +107,7 @@
         },
         {
           "name": "G12w",
+          "weekend_low_zone": "low",
           "zones": {
             "low": {
               "rate": 125.2,
@@ -132,6 +133,7 @@
         },
         {
           "name": "G12e",
+          "weekend_low_zone": "low",
           "zones": {
             "low": {
               "rate": 76.42,
@@ -201,6 +203,7 @@
         },
         {
           "name": "G12w",
+          "weekend_low_zone": "low",
           "zones": {
             "low": {
               "rate": 94.72,
@@ -225,6 +228,7 @@
         },
         {
           "name": "G13",
+          "weekend_low_zone": "off_peak",
           "zones": {
             "mid_peak": {
               "rate": 263.82,

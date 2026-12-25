@@ -115,6 +115,58 @@ class TestTariffLogic(unittest.TestCase):
         # Weekday off-peak winter 13-14 - low
         self.assertEqual(sensor._get_dist(datetime(2025, 1, 2, 14, 0)), 125.2)  # Thursday 2pm
 
+    def test_weekend_flat_price_for_selected_tariffs(self):
+        """Only a full-weekend distribution zone with cheap static energy qualifies."""
+        self.coord.data = {"today": None, "tomorrow": None}
+        cases = (
+            ("PGE Obrót", "G12w", "PGE Dystrybucja", "G12w", True),
+            ("PGE Obrót", "G12e", "PGE Dystrybucja", "G12e", True),
+            ("Tauron Sprzedaż", "G12w", "Tauron Dystrybucja", "G12w", True),
+            ("Tauron Sprzedaż", "G13", "Tauron Dystrybucja", "G13", True),
+            ("PGE Obrót", "G11", "PGE Dystrybucja", "G12w", True),  # all-zone energy price
+            ("PGE Obrót", "G12w", "PGE Dystrybucja", "G12", False),
+            ("PGE Obrót", "Dynamic", "PGE Dystrybucja", "G12w", False),
+            ("Tauron Sprzedaż", "G13", "PGE Dystrybucja", "G12w", False),
+            ("Enea", "G12", "PGE Dystrybucja", "G12w", False),
+        )
+        for seller, seller_tariff, distributor, dist_tariff, expected in cases:
+            with self.subTest(
+                seller=seller, seller_tariff=seller_tariff, distributor=distributor,
+                dist_tariff=dist_tariff,
+            ):
+                entry = MockEntry({
+                    CONF_DEALER: seller,
+                    CONF_DEALER_TARIFF: seller_tariff,
+                    CONF_DISTRIBUTOR: distributor,
+                    CONF_DIST_TARIFF: dist_tariff,
+                })
+                sensor = TGERDNSensor(self.coord, entry, "current_price")
+                sensor._now = lambda: datetime(2026, 7, 10, 12)  # Friday
+                self.assertIs(sensor.extra_state_attributes["weekend_flat_price"], expected)
+                next_price = TGERDNSensor(self.coord, entry, "next_hour_price")
+                self.assertNotIn("weekend_flat_price", next_price.extra_state_attributes)
+
+    def test_weekend_flat_price_requires_lowest_seller_rate(self):
+        """Flat but higher-priced weekend energy does not qualify."""
+        self.coord.data = {"today": None, "tomorrow": None}
+        data = load_tariffs()
+        data["sellers"] = [{
+            "name": "Test seller",
+            "tariffs": [{
+                "name": "Test tariff",
+                "is_dynamic": False,
+                "energy_prices_netto_mwh": {"low": 400.0, "high": 300.0},
+            }],
+        }]
+        entry = MockEntry({
+            CONF_DEALER: "Test seller",
+            CONF_DEALER_TARIFF: "Test tariff",
+            CONF_DISTRIBUTOR: "PGE Dystrybucja",
+            CONF_DIST_TARIFF: "G12w",
+        })
+        sensor = TGERDNSensor(self.coord, entry, "current_price", data)
+        self.assertIs(sensor.extra_state_attributes["weekend_flat_price"], False)
+
     def test_pge_static_seller_prices_are_loaded_as_netto(self):
         """Test that PGE fixed seller tariffs expose netto seller prices from tariffs.json."""
         options = {
